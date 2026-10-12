@@ -21,7 +21,7 @@ export const LandingPage: React.FC = () => {
   const coreModules = [
     {
       icon: FileText,
-      title: 'AI PDF Learning',
+      title: 'AI Tutor',
       description: 'Upload textbooks, lecture slides, and professor handouts for contextual deep dives.',
     },
     {

@@ -13,7 +13,6 @@ export const AppLayout: React.FC = () => {
   const getPageTitle = (path: string): string => {
     if (path.startsWith('/dashboard')) return 'Academic Dashboard';
     if (path.startsWith('/profile')) return 'Student Profile';
-    if (path.startsWith('/modules/pdf-learning')) return 'AI PDF Learning';
     if (path.startsWith('/modules/ai-tutor')) return 'AI Tutor';
     if (path.startsWith('/modules/question-generator')) return 'AI Question Generator';
     if (path.startsWith('/modules/quiz')) return 'Quiz';

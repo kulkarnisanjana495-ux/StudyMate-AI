@@ -2,7 +2,6 @@ import React from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   FileText,
-  Bot,
   HelpCircle,
   Award,
   BookOpenCheck,
@@ -21,6 +20,7 @@ import {
 import { BackButton } from '../components/BackButton';
 import { useAuth } from '../hooks/useAuth';
 import { Button } from '../components/ui/Button';
+import { PdfLearningPage } from './PdfLearningPage';
 
 interface ModuleDetails {
   id: string;
@@ -34,9 +34,9 @@ interface ModuleDetails {
 }
 
 const MODULE_REGISTRY: Record<string, ModuleDetails> = {
-  'pdf-learning': {
-    id: 'pdf-learning',
-    title: 'AI PDF Learning',
+  'ai-tutor': {
+    id: 'ai-tutor',
+    title: 'AI Tutor',
     tagline: 'Interactive concept breakdown from syllabus & textbooks',
     category: 'Academic Core',
     icon: FileText,
@@ -49,22 +49,6 @@ const MODULE_REGISTRY: Record<string, ModuleDetails> = {
       'Direct citations mapped back to textbook page numbers',
     ],
     sampleActions: ['Upload Chapter PDF', 'Ask question from document', 'Generate 1-page summary'],
-  },
-  'ai-tutor': {
-    id: 'ai-tutor',
-    title: 'AI Tutor',
-    tagline: 'Conversational academic mentor aligned with your curriculum',
-    category: 'Academic Core',
-    icon: Bot,
-    overview:
-      'A dedicated 24/7 academic tutor customized for your college branch and current semester. Explains complex algorithms, derivations, and theoretical proofs with step-by-step guidance.',
-    keyFeatures: [
-      'Socratic dialogue teaching style for deep understanding',
-      'Mathematical LaTeX rendering & code snippet execution',
-      'Branch-specific terminology (CS, Mech, EC, Civil, EE, Medical, Law)',
-      'Adaptive pacing based on your verified grasp of prerequisites',
-    ],
-    sampleActions: ['Start chat session', 'Explain difficult theorem', 'Debug code implementation'],
   },
   'question-generator': {
     id: 'question-generator',
@@ -216,6 +200,8 @@ export const ModuleFeaturePage: React.FC = () => {
   const { moduleId } = useParams<{ moduleId: string }>();
   const navigate = useNavigate();
   const { profile } = useAuth();
+
+  if (moduleId === 'ai-tutor') return <PdfLearningPage />;
 
   const moduleData: ModuleDetails =
     (moduleId && MODULE_REGISTRY[moduleId]) || {

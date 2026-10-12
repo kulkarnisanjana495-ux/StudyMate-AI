@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import {
   FileText,
   HelpCircle,
-  Bot,
   Award,
   BookOpenCheck,
   CalendarCheck,
@@ -42,8 +41,8 @@ export const DashboardPage: React.FC = () => {
 
   const modules: ModuleCard[] = [
     {
-      id: 'pdf-learning',
-      title: 'AI PDF Learning',
+      id: 'ai-tutor',
+      title: 'AI Tutor',
       description: 'Upload textbooks, lecture notes, and syllabus PDFs for interactive concept breakdown.',
       icon: FileText,
       tag: 'Academic Core',
@@ -54,13 +53,6 @@ export const DashboardPage: React.FC = () => {
       description: 'Generate university-standard 2, 5, and 10 mark exam questions with model answers.',
       icon: HelpCircle,
       tag: 'Exam Prep',
-    },
-    {
-      id: 'ai-tutor',
-      title: 'AI Tutor',
-      description: 'Conversational academic tutor aligned with college curriculums and engineering branches.',
-      icon: Bot,
-      tag: 'Interactive',
     },
     {
       id: 'quiz-mock',

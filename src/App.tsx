@@ -92,8 +92,12 @@ export default function App() {
                 }
               />
               <Route
+                path="/modules/pdf-learning"
+                element={<Navigate to="/modules/ai-tutor" replace />}
+              />
+              <Route
                 path="/pdf-learning"
-                element={<Navigate to="/modules/pdf-learning" replace />}
+                element={<Navigate to="/modules/ai-tutor" replace />}
               />
               <Route
                 path="/ai-tutor"

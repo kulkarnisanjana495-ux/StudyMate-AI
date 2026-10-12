@@ -60,7 +60,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     {
       title: 'ACADEMIC LEARNING',
       items: [
-        { name: 'AI PDF Learning', icon: FileText, path: '/modules/pdf-learning' },
         { name: 'AI Tutor', icon: Bot, path: '/modules/ai-tutor' },
         { name: 'Question Generator', icon: HelpCircle, path: '/modules/question-generator' },
         { name: 'Quiz & Mock Test', icon: Award, path: '/modules/quiz' },
