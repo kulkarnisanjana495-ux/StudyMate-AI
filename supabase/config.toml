@@ -1,0 +1,20 @@
+[auth]
+site_url = "http://localhost:5173"
+additional_redirect_urls = ["http://localhost:5173/**"]
+
+[functions.quiz-mock]
+# OPTIONS preflight must reach the function; POST auth is validated in the handler.
+verify_jwt = false
+
+[functions.live-quiz-arena]
+# OPTIONS preflight and public identifier endpoints reach the function; auth is validated in the handler.
+verify_jwt = false
+
+[functions.ai-tutor]
+# OPTIONS preflight and public read-only shared conversation endpoint reach the function; private actions validate caller JWT in handler.
+verify_jwt = false
+
+[functions.admin-auth]
+# The handler validates the user JWT and confirmed admin account itself.
+verify_jwt = false
+

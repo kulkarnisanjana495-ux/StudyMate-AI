@@ -1,11 +1,34 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 
-export default defineConfig(() => {
+function resolveBuildPublicAppUrl(env: Record<string, string>): string {
+  const candidates = [
+    env.VITE_PUBLIC_APP_URL,
+    env.VITE_APP_URL,
+    env.APP_URL,
+    env.VERCEL_PROJECT_PRODUCTION_URL,
+    env.VERCEL_URL,
+  ];
+  for (const candidate of candidates) {
+    const trimmed = (candidate || '').trim();
+    if (!trimmed || trimmed === 'MY_APP_URL') continue;
+    if (/^https?:\/\//i.test(trimmed)) return trimmed.replace(/\/+$/, '');
+    return `https://${trimmed.replace(/\/+$/, '')}`;
+  }
+  return '';
+}
+
+export default defineConfig(({mode}) => {
+  const env = loadEnv(mode, process.cwd(), '');
+  const resolvedPublicAppUrl = resolveBuildPublicAppUrl(env);
+
   return {
     plugins: [react(), tailwindcss()],
+    define: resolvedPublicAppUrl && !env.VITE_APP_URL && !env.VITE_PUBLIC_APP_URL
+      ? {'import.meta.env.VITE_APP_URL': JSON.stringify(resolvedPublicAppUrl)}
+      : undefined,
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

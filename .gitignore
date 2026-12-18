@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+production_schema_backup.sql
+supabase/remote_schema.sql
+supabase/.branches/
+supabase/.temp/
