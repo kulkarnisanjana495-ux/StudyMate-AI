@@ -8,7 +8,6 @@ UPDATE public.pdf_learning_chunks AS c
 SET user_id = d.user_id
 FROM public.pdf_learning_documents AS d
 WHERE c.document_id = d.id AND c.user_id IS DISTINCT FROM d.user_id;
-
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -27,7 +26,6 @@ ALTER TABLE public.pdf_learning_chunks
   ADD CONSTRAINT pdf_learning_chunks_document_owner_fkey
   FOREIGN KEY (document_id, user_id)
   REFERENCES public.pdf_learning_documents (id, user_id) ON DELETE CASCADE;
-
 CREATE TABLE IF NOT EXISTS public.pdf_quiz_answer_keys (
   quiz_id UUID PRIMARY KEY REFERENCES public.pdf_generated_quizzes (id) ON DELETE CASCADE,
   user_id UUID NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
@@ -36,7 +34,6 @@ CREATE TABLE IF NOT EXISTS public.pdf_quiz_answer_keys (
 );
 ALTER TABLE public.pdf_quiz_answer_keys ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.pdf_quiz_answer_keys FROM PUBLIC, anon, authenticated;
-
 -- Preserve existing quiz content and migrate its answer keys before stripping
 -- answer_index/explanation from rows readable by the quiz owner.
 INSERT INTO public.pdf_quiz_answer_keys (quiz_id, user_id, answer_keys)
@@ -52,7 +49,6 @@ CROSS JOIN LATERAL (
 WHERE NOT EXISTS (
     SELECT 1 FROM public.pdf_quiz_answer_keys existing WHERE existing.quiz_id = q.id
   );
-
 UPDATE public.pdf_generated_quizzes AS q
 SET questions = (
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -65,7 +61,6 @@ SET questions = (
 WHERE EXISTS (
   SELECT 1 FROM public.pdf_quiz_answer_keys k WHERE k.quiz_id = q.id AND k.user_id = q.user_id
 );
-
 -- Historical scores were writable by clients. Recompute submitted scores from
 -- the migrated keys and saved choices instead of trusting their old score.
 UPDATE public.pdf_quiz_attempts AS a
@@ -76,7 +71,6 @@ SET score = (
 )
 FROM public.pdf_quiz_answer_keys AS k
 WHERE a.quiz_id = k.quiz_id AND a.user_id = k.user_id AND a.status = 'submitted';
-
 REVOKE ALL ON public.pdf_quiz_attempts FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.pdf_quiz_attempts TO authenticated;
 GRANT INSERT (quiz_id, session_id, user_id, answers) ON public.pdf_quiz_attempts TO authenticated;
@@ -102,13 +96,11 @@ CREATE POLICY "Users update their PDF quiz attempts"
       WHERE q.id = quiz_id AND q.user_id = auth.uid() AND q.session_id = session_id
     )
   );
-
 -- Generated quizzes are inserted by the authenticated Edge Function only.
 REVOKE ALL ON public.pdf_generated_quizzes FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.pdf_generated_quizzes TO authenticated;
 DROP POLICY IF EXISTS "Users save quizzes in their PDF sessions" ON public.pdf_generated_quizzes;
 DROP POLICY IF EXISTS "Users delete their PDF study sessions" ON public.pdf_study_sessions;
-
 CREATE OR REPLACE FUNCTION public.touch_pdf_study_session()
 RETURNS trigger
 LANGUAGE plpgsql

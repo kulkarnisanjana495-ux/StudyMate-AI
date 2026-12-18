@@ -15,7 +15,6 @@ BEGIN
 END;
 $$;
 GRANT USAGE ON SCHEMA extensions TO authenticated;
-
 CREATE TABLE IF NOT EXISTS public.pdf_learning_documents (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
@@ -32,10 +31,8 @@ CREATE TABLE IF NOT EXISTS public.pdf_learning_documents (
   ),
   CONSTRAINT pdf_learning_documents_id_user_key UNIQUE (id, user_id)
 );
-
 CREATE INDEX IF NOT EXISTS pdf_learning_documents_user_updated_idx
   ON public.pdf_learning_documents (user_id, updated_at DESC);
-
 CREATE TABLE IF NOT EXISTS public.pdf_learning_chunks (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   document_id UUID NOT NULL,
@@ -50,12 +47,10 @@ CREATE TABLE IF NOT EXISTS public.pdf_learning_chunks (
     FOREIGN KEY (document_id, user_id)
     REFERENCES public.pdf_learning_documents (id, user_id) ON DELETE CASCADE
 );
-
 CREATE INDEX IF NOT EXISTS pdf_learning_chunks_document_page_idx
   ON public.pdf_learning_chunks (document_id, page_number);
 CREATE INDEX IF NOT EXISTS pdf_learning_chunks_embedding_idx
   ON public.pdf_learning_chunks USING hnsw (embedding extensions.vector_cosine_ops);
-
 CREATE TABLE IF NOT EXISTS public.pdf_study_sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
@@ -66,10 +61,8 @@ CREATE TABLE IF NOT EXISTS public.pdf_study_sessions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
 CREATE INDEX IF NOT EXISTS pdf_study_sessions_user_updated_idx
   ON public.pdf_study_sessions (user_id, updated_at DESC);
-
 CREATE TABLE IF NOT EXISTS public.pdf_explanation_turns (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   session_id UUID NOT NULL REFERENCES public.pdf_study_sessions (id) ON DELETE CASCADE,
@@ -81,10 +74,8 @@ CREATE TABLE IF NOT EXISTS public.pdf_explanation_turns (
   source_pages INTEGER[] NOT NULL DEFAULT '{}',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
 CREATE INDEX IF NOT EXISTS pdf_explanation_turns_session_created_idx
   ON public.pdf_explanation_turns (session_id, created_at);
-
 CREATE TABLE IF NOT EXISTS public.pdf_generated_quizzes (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   session_id UUID NOT NULL REFERENCES public.pdf_study_sessions (id) ON DELETE CASCADE,
@@ -95,10 +86,8 @@ CREATE TABLE IF NOT EXISTS public.pdf_generated_quizzes (
   source_pages INTEGER[] NOT NULL DEFAULT '{}',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
 CREATE INDEX IF NOT EXISTS pdf_generated_quizzes_session_created_idx
   ON public.pdf_generated_quizzes (session_id, created_at DESC);
-
 CREATE TABLE IF NOT EXISTS public.pdf_quiz_attempts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   quiz_id UUID NOT NULL REFERENCES public.pdf_generated_quizzes (id) ON DELETE CASCADE,
@@ -110,7 +99,6 @@ CREATE TABLE IF NOT EXISTS public.pdf_quiz_attempts (
   started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   submitted_at TIMESTAMPTZ
 );
-
 -- Correct answers are stored separately and are never granted to client roles.
 CREATE TABLE IF NOT EXISTS public.pdf_quiz_answer_keys (
   quiz_id UUID PRIMARY KEY REFERENCES public.pdf_generated_quizzes (id) ON DELETE CASCADE,
@@ -119,19 +107,16 @@ CREATE TABLE IF NOT EXISTS public.pdf_quiz_answer_keys (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE public.pdf_quiz_answer_keys ENABLE ROW LEVEL SECURITY;
-
 CREATE INDEX IF NOT EXISTS pdf_quiz_attempts_user_started_idx
   ON public.pdf_quiz_attempts (user_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS pdf_quiz_attempts_quiz_idx
   ON public.pdf_quiz_attempts (quiz_id, started_at DESC);
-
 ALTER TABLE public.pdf_learning_documents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pdf_learning_chunks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pdf_study_sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pdf_explanation_turns ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pdf_generated_quizzes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pdf_quiz_attempts ENABLE ROW LEVEL SECURITY;
-
 REVOKE ALL ON public.pdf_learning_documents, public.pdf_learning_chunks,
   public.pdf_study_sessions, public.pdf_explanation_turns,
   public.pdf_generated_quizzes, public.pdf_quiz_attempts,
@@ -145,7 +130,6 @@ GRANT SELECT ON public.pdf_generated_quizzes TO authenticated;
 GRANT SELECT ON public.pdf_quiz_attempts TO authenticated;
 GRANT INSERT (quiz_id, session_id, user_id, answers) ON public.pdf_quiz_attempts TO authenticated;
 GRANT UPDATE (answers) ON public.pdf_quiz_attempts TO authenticated;
-
 DROP POLICY IF EXISTS "Users manage their PDF learning documents" ON public.pdf_learning_documents;
 DROP POLICY IF EXISTS "Users read their PDF learning documents" ON public.pdf_learning_documents;
 CREATE POLICY "Users read their PDF learning documents"
@@ -165,7 +149,6 @@ CREATE POLICY "Users add their PDF learning documents"
         AND (storage.foldername(o.name))[1] = auth.uid()::text
     )
   );
-
 DROP POLICY IF EXISTS "Users read their PDF learning chunks" ON public.pdf_learning_chunks;
 CREATE POLICY "Users read their PDF learning chunks"
   ON public.pdf_learning_chunks FOR SELECT TO authenticated
@@ -196,7 +179,6 @@ CREATE POLICY "Users update their PDF study sessions"
     ))
   );
 DROP POLICY IF EXISTS "Users delete their PDF study sessions" ON public.pdf_study_sessions;
-
 DROP POLICY IF EXISTS "Users manage their PDF explanation turns" ON public.pdf_explanation_turns;
 DROP POLICY IF EXISTS "Users read their PDF explanation turns" ON public.pdf_explanation_turns;
 CREATE POLICY "Users read their PDF explanation turns"
@@ -207,7 +189,6 @@ CREATE POLICY "Users add turns to their PDF sessions"
   WITH CHECK (user_id = auth.uid() AND EXISTS (
     SELECT 1 FROM public.pdf_study_sessions s WHERE s.id = session_id AND s.user_id = auth.uid()
   ));
-
 DROP POLICY IF EXISTS "Users manage their PDF generated quizzes" ON public.pdf_generated_quizzes;
 DROP POLICY IF EXISTS "Users read their PDF generated quizzes" ON public.pdf_generated_quizzes;
 CREATE POLICY "Users read their PDF generated quizzes"
@@ -237,7 +218,6 @@ CREATE POLICY "Users update their PDF quiz attempts"
       WHERE q.id = quiz_id AND q.user_id = auth.uid() AND q.session_id = session_id
     )
   );
-
 CREATE OR REPLACE FUNCTION public.touch_pdf_study_session()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -258,7 +238,6 @@ DROP TRIGGER IF EXISTS pdf_generated_quizzes_touch_session ON public.pdf_generat
 CREATE TRIGGER pdf_generated_quizzes_touch_session
   AFTER INSERT ON public.pdf_generated_quizzes
   FOR EACH ROW EXECUTE FUNCTION public.touch_pdf_study_session();
-
 -- Similarity search always scopes chunks to the caller and selected document.
 CREATE OR REPLACE FUNCTION public.match_pdf_learning_chunks(
   p_document_id UUID,
@@ -279,10 +258,8 @@ AS $$
   ORDER BY c.embedding OPERATOR(extensions.<=>) p_query_embedding
   LIMIT GREATEST(1, LEAST(COALESCE(p_match_count, 8), 12))
 $$;
-
 REVOKE ALL ON FUNCTION public.match_pdf_learning_chunks(UUID, extensions.vector, INTEGER) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.match_pdf_learning_chunks(UUID, extensions.vector, INTEGER) TO authenticated;
-
 -- The source PDF bucket is private and every object path is owner-prefixed.
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 VALUES ('pdf-learning', 'pdf-learning', false, 52428800, ARRAY['application/pdf'])
@@ -290,7 +267,6 @@ ON CONFLICT (id) DO UPDATE SET
   public = false,
   file_size_limit = EXCLUDED.file_size_limit,
   allowed_mime_types = EXCLUDED.allowed_mime_types;
-
 DROP POLICY IF EXISTS "Students upload private learning PDFs" ON storage.objects;
 CREATE POLICY "Students upload private learning PDFs"
   ON storage.objects FOR INSERT TO authenticated
