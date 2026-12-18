@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import {
   CheckCircle2,
   AlertCircle,
@@ -11,12 +11,16 @@ import {
 import { supabase } from '../lib/supabase';
 import { fetchProfile, isProfileComplete } from '../services/profile/profileService';
 import { resendVerificationEmail, formatAuthError } from '../services/auth/authService';
+import { saveAdminLocalMapping } from '../services/liveQuizArena/liveQuizArenaService';
+import { normalizeAdminId } from '../../supabase/functions/_shared/liveQuizArenaContract';
+import { completeAdminAccountRegistration } from '../services/auth/adminAuthService';
 import { Button } from '../components/ui/Button';
 import { Alert } from '../components/ui/Alert';
 import { BackButton } from '../components/BackButton';
 
 export const AuthCallbackPage: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -39,10 +43,11 @@ export const AuthCallbackPage: React.FC = () => {
   useEffect(() => {
     if (hasInitiatedRef.current) return;
     hasInitiatedRef.current = true;
+    const adminRedirect = new URLSearchParams(location.search).get('next') === '/live-quiz-arena/admin' || new URLSearchParams(location.search).get('admin') === 'true';
 
     let isCancelled = false;
 
-    // Helper to complete login and navigate to dashboard
+    // Complete login and return users to the portal that initiated authentication.
     const completeSuccessfulAuth = async (userId: string) => {
       if (hasHandledSuccessRef.current || isCancelled) return;
       hasHandledSuccessRef.current = true;
@@ -56,6 +61,80 @@ export const AuthCallbackPage: React.FC = () => {
       }
 
       setStatus('success');
+
+      let authenticatedUser: any = null;
+      try {
+        const { data: userData } = await supabase.auth.getUser();
+        authenticatedUser = userData?.user;
+      } catch (_userError) {
+        // use fallback
+      }
+
+      const isRegisteredAdmin = authenticatedUser?.app_metadata?.account_role === 'admin';
+
+      // Strict role rejection in callback:
+      if (!adminRedirect && isRegisteredAdmin) {
+        await supabase.auth.signOut();
+        setStatus('error');
+        setErrorMessage('This account is registered as an administrator. Please use Admin Login.');
+        return;
+      }
+
+      if (adminRedirect && !isRegisteredAdmin) {
+        await supabase.auth.signOut();
+        setStatus('error');
+        setErrorMessage('This account is registered as a student. Please use Student Login.');
+        return;
+      }
+
+      if (isRegisteredAdmin && authenticatedUser?.email) {
+        let registration: Awaited<ReturnType<typeof completeAdminAccountRegistration>>;
+        try {
+          registration = await completeAdminAccountRegistration();
+        } catch (registrationError) {
+          console.error('[admin-auth] registration finalization failed', {
+            stage: 'email_verification_callback',
+            errorName: registrationError instanceof Error ? registrationError.name : 'UnknownError',
+          });
+          if (!isCancelled) {
+            setStatus('error');
+            setErrorMessage(registrationError instanceof Error
+              ? registrationError.message
+              : 'Administrator account registration could not be completed.');
+          }
+          return;
+        }
+
+        const rawAdminId =
+          authenticatedUser?.user_metadata?.admin_id ||
+          sessionStorage.getItem('pending_admin_id');
+        if (rawAdminId && authenticatedUser?.email) {
+          const normAdminId = normalizeAdminId(rawAdminId);
+          saveAdminLocalMapping({
+            adminId: normAdminId,
+            email: authenticatedUser.email,
+            fullName: authenticatedUser?.user_metadata?.full_name,
+          });
+          try {
+            sessionStorage.setItem('pending_admin_id', normAdminId);
+            sessionStorage.setItem('pending_admin_email', authenticatedUser.email);
+          } catch {
+            // ignore storage error
+          }
+        }
+
+        const isSecretConfigured = registration.registration_source === 'admin_signup'
+          ? registration.secret_configured
+          : Boolean(authenticatedUser?.user_metadata?.secret_selected_at);
+        if (!isCancelled) {
+          if (isSecretConfigured) {
+            navigate('/admin/login', { replace: true });
+          } else {
+            navigate('/admin/secret-key-setup', { replace: true });
+          }
+        }
+        return;
+      }
 
       let isComplete = false;
       try {
@@ -110,7 +189,7 @@ export const AuthCallbackPage: React.FC = () => {
           return;
         }
 
-        // 2. Email verification using token_hash and type (signup or email verification link)
+        // 2. Email verification using token_hash and type (signup, email verification, or recovery)
         const tokenHash = url.searchParams.get('token_hash');
         const otpType = url.searchParams.get('type') as any;
         if (tokenHash && otpType) {
@@ -128,6 +207,15 @@ export const AuthCallbackPage: React.FC = () => {
             return;
           }
 
+          if (otpType === 'recovery') {
+            if (adminRedirect) {
+              navigate('/admin/reset-password', { replace: true });
+            } else {
+              navigate('/reset-password', { replace: true });
+            }
+            return;
+          }
+
           const verifiedUser = otpData?.session?.user || otpData?.user;
           if (verifiedUser) {
             await completeSuccessfulAuth(verifiedUser.id);
@@ -135,10 +223,19 @@ export const AuthCallbackPage: React.FC = () => {
           }
         }
 
-        // 3. Setup auth state listener for OAuth events (PKCE automatic exchange or hash tokens)
+        // 3. Setup auth state listener for OAuth and password recovery events
         const {
           data: { subscription },
         } = supabase.auth.onAuthStateChange(async (event, newSession) => {
+          if (event === 'PASSWORD_RECOVERY') {
+            subscription.unsubscribe();
+            if (adminRedirect || newSession?.user?.app_metadata?.account_role === 'admin') {
+              navigate('/admin/reset-password', { replace: true });
+            } else {
+              navigate('/reset-password', { replace: true });
+            }
+            return;
+          }
           if (newSession?.user && !hasHandledSuccessRef.current) {
             subscription.unsubscribe();
             await completeSuccessfulAuth(newSession.user.id);
@@ -200,7 +297,7 @@ export const AuthCallbackPage: React.FC = () => {
         if (!hasHandledSuccessRef.current && !isCancelled) {
           // If the user navigated directly to /auth/callback without any code or tokens, redirect to login
           if (!url.searchParams.has('code') && !url.searchParams.has('token_hash') && !window.location.hash) {
-            navigate('/login', { replace: true });
+            navigate(adminRedirect ? '/admin/login' : '/login', { replace: true });
             return;
           }
 
@@ -221,7 +318,7 @@ export const AuthCallbackPage: React.FC = () => {
     return () => {
       isCancelled = true;
     };
-  }, [navigate]);
+  }, [navigate, location.search]);
 
   const handleResend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -334,7 +431,7 @@ export const AuthCallbackPage: React.FC = () => {
                   </div>
                   <input
                     type="email"
-                    placeholder="Enter your Gmail"
+                    placeholder="Enter your email address"
                     value={resendEmail}
                     onChange={(e) => setResendEmail(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder-slate-400 text-xs py-2.5 pl-10 pr-3 focus:outline-none focus:ring-2 focus:border-indigo-500 focus:ring-indigo-500/20"

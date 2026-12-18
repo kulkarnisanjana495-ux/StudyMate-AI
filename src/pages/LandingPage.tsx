@@ -4,25 +4,31 @@ import {
   GraduationCap,
   ArrowRight,
   BookOpen,
-  HelpCircle,
   FileText,
   Award,
   Layers,
   ShieldCheck,
   CheckCircle2,
+  Users,
 } from 'lucide-react';
-import { useAuth } from '../hooks/useAuth';
 import { Button } from '../components/ui/Button';
+import { useAuth } from '../hooks/useAuth';
+import { isProfileComplete } from '../types/profile';
 
 export const LandingPage: React.FC = () => {
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
 
   const coreModules = [
     {
       icon: FileText,
       title: 'AI Tutor',
-      description: 'Upload textbooks, lecture slides, and professor handouts for contextual deep dives.',
+      description: 'Ask study questions, get tailored explanations, and practice with interactive quizzes. PDFs are optional.',
+    },
+    {
+      icon: Layers,
+      title: 'AI PDF/RAG',
+      description: 'Study uploaded PDFs with page-grounded answers, quizzes, and citations.',
     },
     {
       icon: BookOpen,
@@ -30,19 +36,9 @@ export const LandingPage: React.FC = () => {
       description: 'Step-by-step concept explanations tailored to university syllabi and engineering/degree standards.',
     },
     {
-      icon: HelpCircle,
-      title: 'Question Generator',
-      description: 'Generate 2-mark, 5-mark, and 10-mark college exam questions with comprehensive solutions.',
-    },
-    {
       icon: Award,
       title: 'Quiz & Mock Tests',
       description: 'Topic-wise timed assessments with university grading criteria and feedback.',
-    },
-    {
-      icon: Layers,
-      title: 'Previous-Year Analyzer',
-      description: 'Analyze recurring exam trends, high-frequency topics, and semester weightage.',
     },
     {
       icon: ShieldCheck,
@@ -50,6 +46,39 @@ export const LandingPage: React.FC = () => {
       description: 'College, year of study, and semester-specific customization for your academic journey.',
     },
   ];
+
+  const handleCohortClick = () => {
+    // 1. Unauthenticated visitor -> start standard student registration onboarding
+    if (!user) {
+      navigate('/signup');
+      return;
+    }
+
+    // 2. Administrator account -> route to admin portal
+    const isAdmin =
+      user.user_metadata?.role === 'admin' ||
+      Boolean(user.user_metadata?.admin_id);
+    if (isAdmin) {
+      navigate('/live-quiz-arena/admin');
+      return;
+    }
+
+    // 3. Authenticated student with college already assigned and completed profile -> route to dashboard
+    const hasCollege = Boolean(
+      (profile?.college_name && profile.college_name.trim().length > 0) ||
+      (profile?.college_id && profile.college_id.trim().length > 0) ||
+      (user.user_metadata?.college_name && String(user.user_metadata.college_name).trim().length > 0) ||
+      (user.user_metadata?.college_id && String(user.user_metadata.college_id).trim().length > 0)
+    );
+
+    if (hasCollege && isProfileComplete(profile)) {
+      navigate('/dashboard');
+      return;
+    }
+
+    // 4. Authenticated student without college or with incomplete profile -> complete profile / onboarding
+    navigate('/complete-profile');
+  };
 
   return (
     <div className="space-y-16 py-6 sm:py-12">
@@ -71,36 +100,47 @@ export const LandingPage: React.FC = () => {
           An AI-powered academic learning and college exam preparation platform built for university students.
         </p>
 
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-4">
-          {user ? (
-            <Button
-              size="lg"
-              variant="primary"
-              onClick={() => navigate('/dashboard')}
-              rightIcon={<ArrowRight className="w-4 h-4" />}
-            >
-              Go to Your Dashboard
+      </section>
+
+      <section aria-label="Choose a portal" className="mx-auto grid w-full max-w-4xl gap-5 md:grid-cols-2">
+        <article className="rounded-3xl border border-indigo-200 bg-white p-6 shadow-sm dark:border-indigo-900 dark:bg-slate-900 sm:p-8">
+          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-300">
+            <GraduationCap className="h-5 w-5" />
+          </div>
+          <h2 className="mt-4 text-xl font-bold text-slate-900 dark:text-white">Student Portal</h2>
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+            Sign in or create a student account to access your dashboard and learning modules.
+          </p>
+          <div className="mt-5 flex flex-wrap gap-2">
+            <Button type="button" onClick={() => navigate('/login')} rightIcon={<ArrowRight className="h-4 w-4" />}>
+              Student Login
             </Button>
-          ) : (
-            <>
-              <Button
-                size="lg"
-                variant="primary"
-                onClick={() => navigate('/signup')}
-                rightIcon={<ArrowRight className="w-4 h-4" />}
-              >
-                Get Started
-              </Button>
-              <Button
-                size="lg"
-                variant="outline"
-                onClick={() => navigate('/login')}
-              >
-                Login
-              </Button>
-            </>
-          )}
-        </div>
+            <Button type="button" variant="outline" onClick={() => navigate('/signup')}>
+              Student Registration
+            </Button>
+          </div>
+        </article>
+
+        <article className="rounded-3xl border border-violet-200 bg-white p-6 shadow-sm dark:border-violet-900 dark:bg-slate-900 sm:p-8">
+          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-violet-50 text-violet-600 dark:bg-violet-950/60 dark:text-violet-300">
+            <ShieldCheck className="h-5 w-5" />
+          </div>
+          <h2 className="mt-4 text-xl font-bold text-slate-900 dark:text-white">Admin Portal</h2>
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+            Manage college Live Quiz Arena assessments with an authorized administrator account.
+          </p>
+          <div className="mt-5 flex flex-wrap gap-2">
+            <Button type="button" onClick={() => navigate('/admin/login')} rightIcon={<ArrowRight className="h-4 w-4" />}>
+              Admin Login
+            </Button>
+            <Button type="button" variant="outline" onClick={() => navigate('/admin/signup')}>
+              Admin Registration
+            </Button>
+          </div>
+          <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+            Admin registration requires college institutional authorization and approval.
+          </p>
+        </article>
       </section>
 
       {/* Feature Grid */}
@@ -173,12 +213,15 @@ export const LandingPage: React.FC = () => {
 
           <div className="pt-4">
             <Button
-              variant="primary"
+              type="button"
+              variant="white"
               size="lg"
-              className="bg-white text-indigo-950 hover:bg-indigo-50 shadow-none border-none font-bold"
-              onClick={() => navigate(user ? '/dashboard' : '/signup')}
+              leftIcon={<Users className="h-5 w-5 text-indigo-700 shrink-0" />}
+              rightIcon={<ArrowRight className="h-4 w-4 text-indigo-500 shrink-0" />}
+              onClick={handleCohortClick}
+              className="w-full sm:w-auto shadow-lg shadow-indigo-950/30 transition-all duration-200 hover:shadow-xl hover:scale-[1.02] active:scale-[0.98] font-bold"
             >
-              {user ? 'Enter Dashboard' : 'Join Your College Cohort'}
+              Join Your College Cohort
             </Button>
           </div>
         </div>

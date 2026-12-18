@@ -46,6 +46,7 @@ export const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
 
   useEffect(() => {
     setImageError(false);
+    setDisplayUrl(null);
     let isCurrent = true;
 
     if (!avatarUrl || !avatarUrl.trim()) {
@@ -55,17 +56,14 @@ export const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
 
     const trimmed = avatarUrl.trim();
 
-    // If it's already an absolute URL
-    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-      setDisplayUrl(trimmed);
-      return;
-    }
-
-    // It's a storage path like "USER_ID/profile.jpg" - resolve signed URL
+    // Resolve both Storage paths and legacy signed URLs so expired tokens are
+    // renewed. Non-Supabase URLs are returned unchanged by the profile service.
     getSignedAvatarUrl(trimmed).then((signed) => {
       if (isCurrent) {
         setDisplayUrl(signed);
       }
+    }).catch(() => {
+      if (isCurrent) setDisplayUrl(null);
     });
 
     return () => {

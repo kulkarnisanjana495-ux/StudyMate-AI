@@ -1,24 +1,23 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   FileText,
   Bot,
-  HelpCircle,
   Award,
   BookOpenCheck,
-  CalendarCheck,
-  Zap,
-  FileSearch,
   Briefcase,
   TrendingUp,
   GraduationCap,
   LogOut,
   X,
   User,
+  Library,
+  Radio,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { ProfileAvatar } from './ProfileAvatar';
+import { SignOutConfirmModal } from './ui/SignOutConfirmModal';
 
 interface SidebarProps {
   isOpen: boolean;
@@ -41,10 +40,17 @@ interface NavSection {
 export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
   const { user, profile, signOut } = useAuth();
   const navigate = useNavigate();
+  const [isSignOutModalOpen, setIsSignOutModalOpen] = useState(false);
 
-  const handleLogout = async () => {
+  const handleLogout = () => {
+    setIsSignOutModalOpen(true);
+  };
+
+  const handleConfirmSignOut = async () => {
     await signOut();
-    navigate('/login');
+    setIsSignOutModalOpen(false);
+    onClose();
+    navigate('/login', { replace: true });
   };
 
   const navSections: NavSection[] = [
@@ -61,17 +67,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       title: 'ACADEMIC LEARNING',
       items: [
         { name: 'AI Tutor', icon: Bot, path: '/modules/ai-tutor' },
-        { name: 'Question Generator', icon: HelpCircle, path: '/modules/question-generator' },
+        { name: 'AI PDF/RAG', icon: FileText, path: '/modules/pdf-learning' },
         { name: 'Quiz & Mock Test', icon: Award, path: '/modules/quiz' },
+        { name: 'LIVE QUIZ ARENA', icon: Radio, path: '/live-quiz-arena' },
       ],
     },
     {
       title: 'EXAM PREPARATION',
       items: [
+        { name: 'Question Paper Hub', icon: Library, path: '/question-papers' },
         { name: 'Exam Preparation', icon: BookOpenCheck, path: '/modules/exam-prep' },
-        { name: 'Study Planner', icon: CalendarCheck, path: '/modules/study-planner' },
-        { name: 'Last-Minute Revision', icon: Zap, path: '/modules/revision' },
-        { name: 'Previous-Year Analyzer', icon: FileSearch, path: '/modules/pyq-analyzer' },
       ],
     },
     {
@@ -218,22 +223,25 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
         {user && (
           <div className="p-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/60 shrink-0">
             <div className="flex items-center gap-3 p-1.5 rounded-xl">
-              <ProfileAvatar
-                name={displayName}
-                avatarUrl={profile?.avatar_url || user?.user_metadata?.avatar_url || user?.user_metadata?.picture}
-                size="sm"
-              />
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                  {displayName}
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  {displayCollege}
-                </p>
-              </div>
+              <button type="button" onClick={() => navigate(`/profiles/${user.id}`)} aria-label="View your public profile" className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left hover:bg-white/70 dark:hover:bg-slate-800/70">
+                <ProfileAvatar
+                  name={displayName}
+                  avatarUrl={profile?.avatar_url}
+                  size="sm"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    {displayName}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {displayCollege}
+                  </p>
+                </div>
+              </button>
               <button
                 onClick={handleLogout}
                 title="Logout"
+                aria-label="Logout"
                 className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
@@ -242,6 +250,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
           </div>
         )}
       </aside>
+      <SignOutConfirmModal
+        isOpen={isSignOutModalOpen}
+        onClose={() => setIsSignOutModalOpen(false)}
+        onConfirm={handleConfirmSignOut}
+      />
     </>
   );
 };

@@ -248,7 +248,7 @@ export const CollegeSelector: React.FC<CollegeSelectorProps> = ({
             </div>
           ) : (
             <span className="text-sm text-slate-400 dark:text-slate-500 truncate">
-              🔍 Search your college... (e.g., Basaveshwar, RV, Bengaluru, Belgaum)
+              Search or select your college
             </span>
           )}
         </div>

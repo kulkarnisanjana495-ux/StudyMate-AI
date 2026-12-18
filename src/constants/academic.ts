@@ -8,19 +8,23 @@
  */
 
 export const YEAR_OPTIONS = [
-  '1st Year',
-  '2nd Year',
-  '3rd Year',
-  '4th Year',
+  '1st Year (Engineering)',
+  '2nd Year (Engineering)',
+  '3rd Year (Engineering)',
+  '4th Year (Engineering)',
 ] as const;
 
 export type AcademicYear = (typeof YEAR_OPTIONS)[number];
 
 export const semestersByYear: Record<string, string[]> = {
-  '1st Year': ['1st Semester', '2nd Semester'],
-  '2nd Year': ['3rd Semester', '4th Semester'],
-  '3rd Year': ['5th Semester', '6th Semester'],
-  '4th Year': ['7th Semester', '8th Semester'],
+  '1st Year (Engineering)': ['Semester 1', 'Semester 2'],
+  '2nd Year (Engineering)': ['Semester 3', 'Semester 4'],
+  '3rd Year (Engineering)': ['Semester 5', 'Semester 6'],
+  '4th Year (Engineering)': ['Semester 7', 'Semester 8'],
+  '1st Year': ['Semester 1', 'Semester 2'],
+  '2nd Year': ['Semester 3', 'Semester 4'],
+  '3rd Year': ['Semester 5', 'Semester 6'],
+  '4th Year': ['Semester 7', 'Semester 8'],
 };
 
 // Reusable export aliases
@@ -31,7 +35,12 @@ export const SEMESTERS_BY_YEAR = semestersByYear;
  */
 export function getSemestersForYear(year: string | null | undefined): string[] {
   if (!year) return [];
-  return semestersByYear[year] || [];
+  if (semestersByYear[year]) return semestersByYear[year];
+  if (year.includes('1')) return ['Semester 1', 'Semester 2'];
+  if (year.includes('2')) return ['Semester 3', 'Semester 4'];
+  if (year.includes('3')) return ['Semester 5', 'Semester 6'];
+  if (year.includes('4')) return ['Semester 7', 'Semester 8'];
+  return [];
 }
 
 /**
@@ -42,8 +51,10 @@ export function isSemesterValidForYear(
   semester: string | null | undefined
 ): boolean {
   if (!year || !semester) return false;
-  const validList = semestersByYear[year] || [];
-  return validList.includes(semester);
+  const validList = getSemestersForYear(year);
+  if (validList.includes(semester)) return true;
+  const norm = normalizeSemester(semester);
+  return validList.some((s) => normalizeSemester(s) === norm);
 }
 
 /**
