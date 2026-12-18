@@ -16,7 +16,52 @@ import {
   type LiveQuizWaitingRoom,
 } from '../services/liveQuizArena/liveQuizArenaService';
 
-function statusMessage(status: string, startMode?: string): { title: string; message: string; variant: 'info' | 'success' | 'warning' } {
+function statusMessage(
+  status: string,
+  _startMode?: string,
+  context?: {
+    isSubmitted?: boolean;
+    isDeadlinePassed?: boolean;
+    hasFullscreenIncident?: boolean;
+    reentryStatus?: string;
+  }
+): { title: string; message: string; variant: 'info' | 'success' | 'warning' } {
+  if (context?.isSubmitted) {
+    return {
+      title: 'Attempt submitted',
+      message: 'Your attempt has already been submitted. Check results or return to the arena dashboard.',
+      variant: 'info',
+    };
+  }
+  if (context?.isDeadlinePassed) {
+    return {
+      title: 'Quiz deadline passed',
+      message: 'Further attempts and extensions are not permitted.',
+      variant: 'warning',
+    };
+  }
+  if (context?.hasFullscreenIncident) {
+    const statusText = (context.reentryStatus || '').toLowerCase();
+    if (statusText === 'approved') {
+      return {
+        title: 'Re-entry approved',
+        message: 'Your fullscreen exit was reviewed and approved. Return to your attempt when ready.',
+        variant: 'info',
+      };
+    }
+    if (statusText === 'rejected') {
+      return {
+        title: 'Re-entry rejected',
+        message: 'Admin rejected re-entry for this attempt.',
+        variant: 'warning',
+      };
+    }
+    return {
+      title: 'Fullscreen exit recorded',
+      message: 'Submit your explanation if required and wait for admin re-entry approval before resuming.',
+      variant: 'warning',
+    };
+  }
   if (status === 'live') {
     return {
       title: 'The quiz is Live!',
@@ -144,7 +189,19 @@ export const LiveQuizArenaWaitingRoomPage: React.FC = () => {
     return () => window.clearTimeout(timeout);
   }, [room?.status, room?.scheduled_start_at, serverOffsetMs, refresh]);
 
-  const state = statusMessage(room?.status || 'hosted', room?.start_mode);
+  const __roomRecord = (room ?? null) as Record<string, unknown> | null;
+    const __roomEndMs = room?.scheduled_end_at ? Date.parse(room.scheduled_end_at) : NaN;
+    const __serverNowMs = room?.server_now ? Date.parse(room.server_now) : Date.now();
+    const __deadlinePassed = (Number.isFinite(__roomEndMs) && __serverNowMs > __roomEndMs) || Boolean(__roomRecord?.is_deadline_passed ?? __roomRecord?.deadline_passed);
+    const __attemptRecord = (latestAttempt) as Record<string, unknown> | null;
+    const __attemptStatus = String(__attemptRecord?.status ?? '').toLowerCase();
+    const __reopenStatus = String(__attemptRecord?.reopen_status ?? '').toLowerCase();
+    const state = statusMessage(room?.status || 'hosted', room?.start_mode, {
+      isSubmitted: __attemptStatus === 'submitted' || __attemptStatus === 'completed',
+      isDeadlinePassed: __deadlinePassed,
+      hasFullscreenIncident: Boolean(__attemptRecord?.fullscreen_exit_count) || Boolean(__reopenStatus && __reopenStatus !== 'none'),
+      reentryStatus: __reopenStatus || undefined,
+    });
   const serverTime = clientNow + serverOffsetMs;
   const scheduleStarted = Boolean(room && (room.status === 'live' || Boolean(room.started_at) || serverTime >= Date.parse(room.scheduled_start_at)));
   const scheduleOpen = Boolean(room && serverTime < Date.parse(room.scheduled_end_at));
@@ -417,6 +474,32 @@ export const LiveQuizArenaWaitingRoomPage: React.FC = () => {
               </p>
             </div>
           )}
+          {(() => {
+            const __src = (state ?? null) as Record<string, unknown> | null;
+            const __status = String(__src?.status ?? '').toLowerCase();
+            const __reopen = String(__src?.reopen_status ?? '').toLowerCase();
+            const __incident = String(__src?.incident_status ?? __src?.fullscreen_status ?? '').toLowerCase();
+            const __hasIncident =
+              __status !== 'submitted' &&
+              __status !== 'completed' &&
+              (Boolean(__src?.fullscreen_exit_count) ||
+                Boolean(__src?.fullscreen_reason_submitted) ||
+                Boolean(__incident && __incident !== 'none' && __incident !== 'resolved') ||
+                Boolean(__reopen && __reopen !== 'none'));
+            if (!__hasIncident) return null;
+            const __msg =
+              __reopen === 'approved'
+                ? 'Admin approved re-entry. Check your attempt status before resuming.'
+                : __reopen === 'rejected'
+                  ? 'Admin rejected re-entry for this attempt.'
+                  : 'Submit your explanation if required and wait for admin re-entry approval.';
+            return (
+              <div className="rounded-2xl border border-amber-300/80 bg-amber-50/90 dark:bg-amber-950/30 px-4 py-3 text-amber-950 dark:text-amber-100">
+                <p className="text-sm font-semibold">Fullscreen exit recorded</p>
+                <p className="text-xs mt-0.5 opacity-90">{__msg}</p>
+              </div>
+            );
+          })()}
 
           {isQuizEnded && !isReopenOpportunityExhausted && latestAttempt?.reopen_status !== 'rejected' && latestAttempt?.status === 'submitted' && (
             <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/90 p-4 dark:border-slate-800 dark:bg-slate-900/40">
