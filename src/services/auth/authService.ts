@@ -1,10 +1,18 @@
 import { supabase, isSupabaseConfigured } from '../../lib/supabase';
 import type { User, Session } from '../../types/auth';
+import { normalizeAdminId } from '../../../supabase/functions/_shared/liveQuizArenaContract';
 
 export interface SignUpParams {
   email: string;
   password: string;
   fullName: string;
+  portal?: 'student' | 'admin';
+  invitationCode?: string;
+  adminId?: string;
+  collegeId?: string;
+  collegeName?: string;
+  department?: string;
+  adminRegistrationToken?: string;
 }
 
 export interface SignInParams {
@@ -46,7 +54,7 @@ export function formatAuthError(error: unknown): string {
     return 'Network connection issue. Please check your internet connection.';
   }
   if (lower.includes('auth api not found') || lower.includes('invalid api key')) {
-    return 'Supabase connection error: Invalid or missing API key. Please configure your VITE_SUPABASE_ANON_KEY.';
+    return 'The sign-in service is temporarily unavailable. Please try again later.';
   }
   if (lower.includes('otp_expired') || lower.includes('expired') || lower.includes('invalid or has expired')) {
     return 'This verification link has expired or has already been used. Please request a new verification email.';
@@ -55,19 +63,48 @@ export function formatAuthError(error: unknown): string {
   return message;
 }
 
-export async function signUpWithEmail({ email, password, fullName }: SignUpParams): Promise<{
+export class AuthRequestError extends Error {
+  readonly code: string | undefined;
+  readonly status: number | undefined;
+
+  constructor(message: string, source: unknown) {
+    super(message);
+    this.name = 'AuthRequestError';
+    const details = typeof source === 'object' && source !== null
+      ? source as { code?: unknown; status?: unknown }
+      : {};
+    this.code = typeof details.code === 'string' ? details.code : undefined;
+    this.status = typeof details.status === 'number' ? details.status : undefined;
+  }
+}
+
+export async function signUpWithEmail({ email, password, fullName, portal = 'student', invitationCode, adminId, collegeId, collegeName, department, adminRegistrationToken }: SignUpParams): Promise<{
   user: User | null;
   session: Session | null;
   requiresVerification: boolean;
 }> {
+  const isAdmin = portal === 'admin';
+  const emailRedirectTo = isAdmin
+    ? `${window.location.origin}/auth/callback?admin=true`
+    : `${window.location.origin}/auth/callback`;
+
   const { data, error } = await supabase.auth.signUp({
     email: email.trim(),
     password,
     options: {
       data: {
         full_name: fullName.trim(),
+        // Auth signup metadata is untrusted; the DB trigger assigns student by default.
+        // Admin promotion occurs only after the server validates its one-time intent.
+        role: isAdmin ? 'admin_signup_pending' : 'student',
+        ...(isAdmin && adminRegistrationToken ? { admin_registration_token: adminRegistrationToken } : {}),
+        ...(isAdmin && adminId ? { admin_id: normalizeAdminId(adminId) } : {}),
+        ...(isAdmin && invitationCode ? { invitation_code: invitationCode.trim() } : {}),
+        ...(collegeId ? { college_id: collegeId.trim() } : {}),
+        ...(collegeName ? { college_name: collegeName.trim() } : {}),
+        ...(department ? { department: department.trim() } : {}),
       },
-      emailRedirectTo: `${window.location.origin}/auth/callback`,
+      emailRedirectTo,
     },
   });
 
@@ -116,11 +153,19 @@ export async function signInWithEmail({ email, password }: SignInParams): Promis
   };
 }
 
-export async function signInWithGoogle(): Promise<{ data: any; error: any }> {
+function authCallbackUrl(next?: string): string {
+  const callbackUrl = new URL('/auth/callback', window.location.origin);
+  if (next === '/live-quiz-arena/admin') {
+    callbackUrl.searchParams.set('next', next);
+  }
+  return callbackUrl.toString();
+}
+
+export async function signInWithGoogle(next?: string): Promise<{ data: any; error: any }> {
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: {
-      redirectTo: `${window.location.origin}/auth/callback`,
+      redirectTo: authCallbackUrl(next),
     },
   });
 
@@ -132,11 +177,11 @@ export async function signInWithGoogle(): Promise<{ data: any; error: any }> {
   return { data, error };
 }
 
-export async function signInWithGithub(): Promise<{ data: any; error: any }> {
+export async function signInWithGithub(next?: string): Promise<{ data: any; error: any }> {
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'github',
     options: {
-      redirectTo: `${window.location.origin}/auth/callback`,
+      redirectTo: authCallbackUrl(next),
     },
   });
 
@@ -162,13 +207,22 @@ export async function signOut(): Promise<void> {
   }
 }
 
-export async function sendPasswordResetEmail(email: string): Promise<void> {
+export async function sendPasswordResetEmail(
+  email: string,
+  options?: { portal?: 'student' | 'admin'; redirectTo?: string }
+): Promise<void> {
+  const isAdmin = options?.portal === 'admin';
+  const defaultRedirect = isAdmin
+    ? `${window.location.origin}/admin/reset-password`
+    : `${window.location.origin}/reset-password`;
+  const redirectTo = options?.redirectTo || defaultRedirect;
+
   const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-    redirectTo: `${window.location.origin}/reset-password`,
+    redirectTo,
   });
 
   if (error) {
-    throw new Error(formatAuthError(error));
+    throw new AuthRequestError(formatAuthError(error), error);
   }
 }
 
@@ -182,12 +236,15 @@ export async function updatePassword(newPassword: string): Promise<void> {
   }
 }
 
-export async function resendVerificationEmail(email: string): Promise<void> {
+export async function resendVerificationEmail(
+  email: string,
+  options?: { emailRedirectTo?: string }
+): Promise<void> {
   const { error } = await supabase.auth.resend({
     type: 'signup',
     email: email.trim(),
     options: {
-      emailRedirectTo: `${window.location.origin}/auth/callback`,
+      emailRedirectTo: options?.emailRedirectTo || `${window.location.origin}/auth/callback`,
     },
   });
 
