@@ -4,12 +4,8 @@ import {
   LayoutDashboard,
   FileText,
   Bot,
-  HelpCircle,
   Award,
   BookOpenCheck,
-  CalendarCheck,
-  Zap,
-  FileSearch,
   Briefcase,
   TrendingUp,
   GraduationCap,
@@ -61,7 +57,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       title: 'ACADEMIC LEARNING',
       items: [
         { name: 'AI Tutor', icon: Bot, path: '/modules/ai-tutor' },
-        { name: 'Question Generator', icon: HelpCircle, path: '/modules/question-generator' },
         { name: 'Quiz & Mock Test', icon: Award, path: '/modules/quiz' },
       ],
     },
@@ -69,9 +64,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       title: 'EXAM PREPARATION',
       items: [
         { name: 'Exam Preparation', icon: BookOpenCheck, path: '/modules/exam-prep' },
-        { name: 'Study Planner', icon: CalendarCheck, path: '/modules/study-planner' },
-        { name: 'Last-Minute Revision', icon: Zap, path: '/modules/revision' },
-        { name: 'Previous-Year Analyzer', icon: FileSearch, path: '/modules/pyq-analyzer' },
       ],
     },
     {

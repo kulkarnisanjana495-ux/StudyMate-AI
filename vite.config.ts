@@ -1,11 +1,19 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
+import {pdfLearningApiPlugin} from './vitePdfApiPlugin.ts';
+import {aptitudeApiPlugin} from './viteAptitudeApiPlugin.ts';
 
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
+  // Make server-only API variables available to the local middleware without
+  // defining them in the browser bundle. Vercel supplies its variables directly.
+  const localEnv = loadEnv(mode, process.cwd(), '');
+  for (const name of ['GEMINI_API_KEY', 'GROQ_API_KEY', 'GROQ_API_KEY1', 'NVIDIA_API_KEY', 'NVIDIA_MODEL', 'VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY', 'SUPABASE_URL', 'SUPABASE_ANON_KEY']) {
+    if (!process.env[name] && localEnv[name]) process.env[name] = localEnv[name];
+  }
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), pdfLearningApiPlugin(), aptitudeApiPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

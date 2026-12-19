@@ -1,428 +1,269 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { BookOpen, CheckCircle2, ChevronLeft, ChevronRight, Clock3, FileText, History, Loader2, Plus, Send, Sparkles, UploadCloud } from 'lucide-react';
-import { Alert } from '../components/ui/Alert';
-import { Button } from '../components/ui/Button';
-import { Input } from '../components/ui/Input';
-import { Modal } from '../components/ui/Modal';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, BookOpen, Check, ChevronDown, FileText, FolderPlus, Loader2, RefreshCw, Trash2, UploadCloud, X } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
+import { Button } from '../components/ui/Button';
+import { Modal } from '../components/ui/Modal';
+import { PdfQuestionPanel } from '../components/rag/PdfQuestionPanel';
 import {
-  createQuizAttempt, createStudySession, generateExplanation, generateQuiz,
-  listExplanationTurns, listGeneratedQuizzes, listLearningDocuments, listQuizAttempts,
-  listStudySessions, loadQuizReview, processLearningDocument, saveExplanationTurn,
-  submitQuizAttempt, updateQuizAttempt, updateStudyMode, uploadLearningDocument,
+  createPdfSubject,
+  deletePdfDocument,
+  listPdfDocuments,
+  listPdfSubjects,
+  type PdfDocument,
+  type PdfSubject,
+  uploadPdf,
 } from '../services/pdfLearning/pdfLearningService';
-import type {
-  ExplanationTurn, ExpertiseLevel, GeneratedQuestion, GeneratedQuiz,
-  LearningDocument, QuizAttempt, StudyMode, StudySession,
-} from '../services/pdfLearning/pdfLearningService';
+import { processPdfDocument } from '../services/pdfLearning/questionService';
 
-const expertiseOptions: Array<{ value: ExpertiseLevel; title: string; description: string }> = [
-  { value: 'beginner', title: 'Beginner', description: 'Plain language and foundational concepts.' },
-  { value: 'intermediate', title: 'Intermediate', description: 'Core concepts with useful technical detail.' },
-  { value: 'expert', title: 'Expert', description: 'Precise terminology and deeper reasoning.' },
-];
+type UploadState = { name: string; progress: number; status: 'uploading' | 'error'; message?: string };
+
+const formatSize = (bytes: number) => bytes < 1024 * 1024
+  ? `${Math.max(1, Math.round(bytes / 1024))} KB`
+  : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+
+const formatDate = (value: string) => new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium', timeStyle: 'short',
+}).format(new Date(value));
 
 export const PdfLearningPage: React.FC = () => {
   const { user } = useAuth();
-  const [documents, setDocuments] = useState<LearningDocument[]>([]);
-  const [sessions, setSessions] = useState<StudySession[]>([]);
-  const [selectedDocument, setSelectedDocument] = useState<LearningDocument | null>(null);
-  const [session, setSession] = useState<StudySession | null>(null);
-  const [turns, setTurns] = useState<ExplanationTurn[]>([]);
-  const [quizzes, setQuizzes] = useState<GeneratedQuiz[]>([]);
-  const [selectedQuiz, setSelectedQuiz] = useState<GeneratedQuiz | null>(null);
-  const [attempts, setAttempts] = useState<QuizAttempt[]>([]);
-  const [attempt, setAttempt] = useState<QuizAttempt | null>(null);
-  const [questionIndex, setQuestionIndex] = useState(0);
-  const [expertise, setExpertise] = useState<ExpertiseLevel | null>(null);
-  const [question, setQuestion] = useState('');
-  const [marks, setMarks] = useState('');
-  const [customMarks, setCustomMarks] = useState('');
-  const [topic, setTopic] = useState('');
-  const [countChoice, setCountChoice] = useState('');
-  const [customCount, setCustomCount] = useState('');
-  const [pageLoading, setPageLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [processingId, setProcessingId] = useState<string | null>(null);
-  const [uploadPhase, setUploadPhase] = useState('');
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [confirmSubmit, setConfirmSubmit] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [subjects, setSubjects] = useState<PdfSubject[]>([]);
+  const [selectedSubject, setSelectedSubject] = useState('');
+  const [documents, setDocuments] = useState<PdfDocument[]>([]);
+  const [selectedDocumentId, setSelectedDocumentId] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [pageError, setPageError] = useState('');
+  const [uploadStates, setUploadStates] = useState<UploadState[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const [subjectModalOpen, setSubjectModalOpen] = useState(false);
+  const [newSubjectName, setNewSubjectName] = useState('');
+  const [creatingSubject, setCreatingSubject] = useState(false);
+  const [deletingDocument, setDeletingDocument] = useState<PdfDocument | null>(null);
+  const [deleteError, setDeleteError] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [processing, setProcessing] = useState(false);
+  const uploading = uploadStates.some((item) => item.status === 'uploading');
 
-  const refresh = useCallback(async () => {
-    if (!user?.id) {
-      setDocuments([]);
-      setSessions([]);
-      setPageLoading(false);
-      return;
-    }
-    setPageLoading(true);
-    setError('');
+  const refresh = useCallback(async (isRefresh = false) => {
+    if (!user?.id) return;
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setPageError('');
     try {
-      const results = await Promise.all([listLearningDocuments(user.id), listStudySessions(user.id)]);
-      setDocuments(results[0]);
-      setSessions(results[1]);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Your study library could not be loaded.');
+      const nextSubjects = await listPdfSubjects();
+      setSubjects(nextSubjects);
+      const validSubject = nextSubjects.some((subject) => subject.id === selectedSubject);
+      const nextSubjectId = validSubject ? selectedSubject : nextSubjects[0]?.id || '';
+      setSelectedSubject(nextSubjectId);
+      const nextDocuments = await listPdfDocuments(nextSubjectId || undefined);
+      setDocuments(nextDocuments);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : 'Could not load your PDF library.');
     } finally {
-      setPageLoading(false);
+      setLoading(false);
+      setRefreshing(false);
     }
-  }, [user?.id]);
+  }, [user?.id, selectedSubject]);
 
   useEffect(() => { void refresh(); }, [refresh]);
 
-  const reset = () => {
-    setSelectedDocument(null);
-    setSession(null);
-    setTurns([]);
-    setQuizzes([]);
-    setSelectedQuiz(null);
-    setAttempts([]);
-    setAttempt(null);
-    setExpertise(null);
-    setQuestion('');
-    setMarks('');
-    setCustomMarks('');
-    setTopic('');
-    setCountChoice('');
-    setCustomCount('');
-    setError('');
-    setNotice('');
-  };
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedSubject) { setDocuments([]); return; }
+    setLoading(true);
+    setPageError('');
+    listPdfDocuments(selectedSubject)
+      .then((result) => { if (!cancelled) setDocuments(result); })
+      .catch((error: unknown) => { if (!cancelled) setPageError(error instanceof Error ? error.message : 'Could not load your documents.'); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [selectedSubject]);
 
-  const handleUpload = async (file?: File) => {
-    if (!user || !file) return;
-    setError('');
-    setNotice('');
-    setUploadPhase('Uploading private PDF: ' + file.name);
-    try {
-      const uploaded = await uploadLearningDocument(user.id, file);
-      setDocuments((current) => [uploaded, ...current]);
-      setProcessingId(uploaded.id);
-      setUploadPhase('Extracting pages and building the searchable index…');
-      await processLearningDocument(uploaded.id);
-      const ready = { ...uploaded, status: 'ready' as const };
-      setDocuments((current) => current.map((doc) => doc.id === ready.id ? ready : doc));
-      setSelectedDocument(ready);
-      setSession(null);
-      setExpertise(null);
-      setNotice('PDF processed. Choose your expertise level to start a new session.');
-      setUploadPhase('');
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'The PDF could not be uploaded or processed.');
-      setUploadPhase('');
-      await refresh();
-    } finally {
-      setProcessingId(null);
+  useEffect(() => {
+    if (!documents.some((document) => document.id === selectedDocumentId)) {
+      setSelectedDocumentId(documents.find((document) => document.processing_status === 'ready')?.id || documents[0]?.id || '');
     }
-  };
+  }, [documents, selectedDocumentId]);
 
-  const processDocument = async (doc: LearningDocument) => {
-    setError('');
-    setProcessingId(doc.id);
-    setDocuments((current) => current.map((item) => item.id === doc.id ? { ...item, status: 'processing', error_message: null } : item));
-    try {
-      await processLearningDocument(doc.id);
-      await refresh();
-      setNotice('PDF processing completed. It is ready to study.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'PDF processing failed.');
-      await refresh();
-    } finally {
-      setProcessingId(null);
-    }
-  };
-
-  const selectDocument = (doc: LearningDocument) => {
-    if (doc.status !== 'ready') return;
-    reset();
-    setSelectedDocument(doc);
-  };
-
-  const startSession = async (level: ExpertiseLevel) => {
-    if (!user || !selectedDocument) return;
-    setError('');
-    setBusy(true);
-    setExpertise(level);
-    try {
-      const created = await createStudySession(user.id, selectedDocument, level);
-      setSession(created);
-      setTurns([]);
-      setQuizzes([]);
-      setSessions((current) => [created, ...current]);
-      setNotice('Session created. Choose Explanation or MCQ Quiz.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'The study session could not be created.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const openSession = async (item: StudySession) => {
-    if (!user) return;
-    setError('');
-    setNotice('');
-    setPageLoading(true);
-    setSession(item);
-    setExpertise(item.expertise_level);
-    setSelectedDocument(documents.find((doc) => doc.id === item.document_id) || null);
-    setSelectedQuiz(null);
-    setAttempts([]);
-    setAttempt(null);
-    try {
-      const results = await Promise.all([listExplanationTurns(item.id, user.id), listGeneratedQuizzes(item.id, user.id)]);
-      setTurns(results[0]);
-      setQuizzes(results[1]);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'This study history could not be restored.');
-    } finally {
-      setPageLoading(false);
-      setShowHistory(false);
-    }
-  };
-
-  const switchMode = async (mode: StudyMode) => {
-    if (!user || !session) return;
-    setError('');
-    try {
-      await updateStudyMode(session.id, user.id, mode);
-      const updatedAt = new Date().toISOString();
-      setSession((current) => current ? { ...current, active_mode: mode, updated_at: updatedAt } : current);
-      setSessions((current) => current.map((item) => item.id === session.id ? { ...item, active_mode: mode, updated_at: updatedAt } : item));
-      setSelectedQuiz(null);
-      setAttempt(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'The study mode could not be saved.');
-    }
-  };
-
-  const askQuestion = async (event: React.FormEvent<HTMLFormElement>) => {
+  const handleCreateSubject = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!user || !session || !question.trim() || !marks) return;
-    if (marks === 'custom' && (!Number.isInteger(Number(customMarks)) || Number(customMarks) < 1 || Number(customMarks) > 100)) {
-      setError('Custom marks must be a positive whole number up to 100.');
-      return;
-    }
-    setBusy(true);
-    setError('');
-    setNotice('');
+    if (creatingSubject) return;
+    setCreatingSubject(true);
+    setPageError('');
     try {
-      const answer = await generateExplanation({
-        sessionId: session.id, question: question.trim(), marks,
-        customMarks: marks === 'custom' ? Number(customMarks) : undefined,
-      });
-      const values = {
-        question: question.trim(),
-        marks_requested: marks === 'custom' ? customMarks + ' marks (custom)' : marks + ' marks',
-        answer: answer.answer,
-        insufficient_evidence: answer.insufficient_evidence,
-        source_pages: answer.source_pages,
-      };
-      let savedHistory = false;
+      const subject = await createPdfSubject(newSubjectName);
+      setSubjects((current) => [...current, subject].sort((a, b) => a.name.localeCompare(b.name)));
+      setSelectedSubject(subject.id);
+      setNewSubjectName('');
+      setSubjectModalOpen(false);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : 'Could not create this subject.');
+    } finally { setCreatingSubject(false); }
+  };
+
+  const handleFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (!files.length) return;
+    if (!selectedSubject) { setPageError('Choose or create a subject before uploading PDFs.'); return; }
+    if (uploading) return;
+    setPageError('');
+    setUploadStates(files.map((file) => ({ name: file.name, progress: 0, status: 'uploading' })));
+    for (const file of files) {
       try {
-        const saved = await saveExplanationTurn(user.id, session.id, values);
-        setTurns((current) => [...current, saved]);
-        savedHistory = true;
-      } catch (saveError) {
-        const unsaved: ExplanationTurn = { ...values, id: 'unsaved-' + Date.now(), session_id: session.id, user_id: user.id, created_at: new Date().toISOString() };
-        setTurns((current) => [...current, unsaved]);
-        setError('The answer was generated but could not be saved. ' + (saveError instanceof Error ? saveError.message : 'Check the database migration.'));
+        const document = await uploadPdf(file, selectedSubject, (progress) => {
+          setUploadStates((current) => current.map((item) => item.name === file.name ? { ...item, progress } : item));
+        });
+        setDocuments((current) => [document, ...current.filter((item) => item.id !== document.id)]);
+        setUploadStates((current) => current.map((item) => item.name === file.name ? { ...item, progress: 100 } : item));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Upload failed. Please retry.';
+        setUploadStates((current) => current.map((item) => item.name === file.name ? { ...item, status: 'error', message } : item));
       }
-      setQuestion('');
-      if (savedHistory) await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'An answer could not be generated from this PDF.');
-    } finally {
-      setBusy(false);
     }
+    setUploadStates((current) => current.filter((item) => item.status === 'error'));
+    if (inputRef.current) inputRef.current.value = '';
+    await refresh(true);
   };
 
-  const makeQuiz = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!user || !session || !topic.trim() || !countChoice) return;
-    const count = countChoice === 'custom' ? Number(customCount) : Number(countChoice);
-    if (!Number.isInteger(count) || count < 1 || count > 30) {
-      setError('Choose a whole number of questions from 1 to 30.');
-      return;
-    }
-    setBusy(true);
-    setError('');
-    setNotice('');
+  const confirmDelete = async () => {
+    if (!deletingDocument || deleting) return;
+    setDeleting(true);
+    setDeleteError('');
     try {
-      const generated = await generateQuiz({ sessionId: session.id, topic: topic.trim(), questionCount: count });
-      const firstAttempt = await createQuizAttempt(user.id, generated);
-      setQuizzes((current) => [generated, ...current]);
-      setSelectedQuiz(generated);
-      setAttempts([firstAttempt]);
-      setAttempt(firstAttempt);
-      setQuestionIndex(0);
-      setNotice('Quiz generated from your PDF. Answers stay hidden until submission.');
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'A quiz could not be generated from this PDF.');
-    } finally {
-      setBusy(false);
-    }
+      await deletePdfDocument(deletingDocument);
+      setDocuments((current) => current.filter((item) => item.id !== deletingDocument.id));
+      setDeletingDocument(null);
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : 'Could not remove this document.');
+    } finally { setDeleting(false); }
   };
 
-  const openQuiz = async (quiz: GeneratedQuiz) => {
-    if (!user) return;
-    setError('');
-    setSelectedQuiz(quiz);
-    setQuestionIndex(0);
+  const openPicker = () => {
+    if (!selectedSubject) setPageError('Choose or create a subject before uploading PDFs.');
+    else inputRef.current?.click();
+  };
+
+  const selectedDocument = documents.find((document) => document.id === selectedDocumentId) || null;
+  const processingIsStale = selectedDocument?.processing_status === 'processing'
+    && Boolean(selectedDocument.processing_started_at)
+    && Date.now() - new Date(selectedDocument.processing_started_at as string).getTime() > 15 * 60 * 1000;
+  const canProcess = selectedDocument && ['uploaded', 'failed'].includes(selectedDocument.processing_status) || processingIsStale;
+
+  const handleProcessDocument = async () => {
+    if (!selectedDocument || processing || !canProcess) return;
+    setProcessing(true);
+    setPageError('');
     try {
-      const found = await listQuizAttempts(quiz.id, user.id);
-      setAttempts(found);
-      if (found.length) {
-        setAttempt(found[0]);
-        if (found[0].status === 'submitted') {
-          const review = await loadQuizReview(user.id, found[0].id);
-          setAttempt(review.attempt);
-          setAttempts((current) => current.map((item) => item.id === review.attempt.id ? review.attempt : item));
-          setSelectedQuiz({ ...quiz, questions: quiz.questions.map((item, index) => ({ ...item, ...review.answer_keys[index] })) });
-        }
-      }
-      else {
-        const created = await createQuizAttempt(user.id, quiz);
-        setAttempts([created]);
-        setAttempt(created);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'This quiz could not be reopened.');
-    }
+      await processPdfDocument(selectedDocument.id);
+      const refreshed = await listPdfDocuments(selectedSubject);
+      setDocuments(refreshed);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : 'Could not process this PDF. Retry in a moment.');
+      try { setDocuments(await listPdfDocuments(selectedSubject)); } catch { /* Keep the original status visible. */ }
+    } finally { setProcessing(false); }
   };
-
-  const retryQuiz = async () => {
-    if (!user || !selectedQuiz) return;
-    try {
-      const created = await createQuizAttempt(user.id, selectedQuiz);
-      setAttempts((current) => [created, ...current]);
-      setAttempt(created);
-      setQuestionIndex(0);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'A new quiz attempt could not be started.');
-    }
-  };
-
-  const chooseAnswer = async (index: number, choice: number) => {
-    if (!user || !attempt || attempt.status !== 'in_progress') return;
-    const answers = { ...attempt.answers, [String(index)]: choice };
-    setAttempt((current) => current ? { ...current, answers } : current);
-    setAttempts((current) => current.map((item) => item.id === attempt.id ? { ...item, answers } : item));
-    try {
-      await updateQuizAttempt(user.id, attempt.id, { answers });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Your answer could not be saved.');
-    }
-  };
-
-  const submitAttempt = async () => {
-    if (!user || !selectedQuiz || !attempt || attempt.status !== 'in_progress') return;
-    setBusy(true);
-    setError('');
-    try {
-      const result = await submitQuizAttempt(user.id, attempt.id, attempt.answers);
-      const completed = result.attempt;
-      setAttempt(completed);
-      setAttempts((current) => current.map((item) => item.id === completed.id ? completed : item));
-      setSelectedQuiz({ ...selectedQuiz, questions: selectedQuiz.questions.map((item, index) => ({ ...item, ...result.answer_keys[index] })) });
-      setConfirmSubmit(false);
-      setNotice('Quiz submitted. Review your answers and source pages below.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'The quiz attempt could not be submitted.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const currentQuestion: GeneratedQuestion | undefined = selectedQuiz?.questions[questionIndex];
-  const mode = session?.active_mode;
-  const documentUnavailable = Boolean(session && !session.document_id);
-  const historyItems = useMemo(() => sessions, [sessions]);
 
   return (
-    <div className="space-y-5">
-      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div><div className="mb-2 flex items-center gap-2 text-xs font-semibold text-indigo-600 dark:text-indigo-400"><Sparkles className="h-4 w-4" /> STUDY FROM YOUR OWN MATERIAL</div><h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">AI Tutor</h1><p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Upload a PDF, choose how you learn, and keep every session in your private history.</p></div>
-        <Button type="button" variant="outline" leftIcon={<Plus className="h-4 w-4" />} onClick={reset}>New Study Session</Button>
-      </header>
-      {error && <Alert variant="error" title="Study session issue" onDismiss={() => setError('')}>{error}</Alert>}
-      {notice && <Alert variant="success" title="Updated" onDismiss={() => setNotice('')}>{notice}</Alert>}
-
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[18rem_minmax(0,1fr)]">
-        <aside className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between gap-2"><h2 className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white"><History className="h-4 w-4 text-indigo-500" /> Study History</h2><button type="button" className="rounded-lg px-2 py-1 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40 xl:hidden" onClick={() => setShowHistory((value) => !value)} aria-expanded={showHistory}>{showHistory ? 'Hide' : 'Show'}</button></div>
-          <div className={(showHistory ? 'block ' : 'hidden ') + 'max-h-[65vh] space-y-2 overflow-y-auto xl:block'}>
-            <Button type="button" variant="outline" size="sm" className="w-full" leftIcon={<Plus className="h-3.5 w-3.5" />} onClick={() => { reset(); setShowHistory(false); }}>New Chat / Study Session</Button>
-            {pageLoading && <div className="flex justify-center py-4"><Loader2 className="h-4 w-4 animate-spin text-indigo-500" /></div>}
-            {!pageLoading && historyItems.length === 0 && <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">Previous conversations and quizzes will appear here.</p>}
-            {historyItems.map((item) => <button key={item.id} type="button" onClick={() => void openSession(item)} className={'w-full rounded-xl border p-3 text-left transition-colors ' + (session?.id === item.id ? 'border-indigo-300 bg-indigo-50 dark:border-indigo-800 dark:bg-indigo-950/40' : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/60')}>
-              <span className="block truncate text-xs font-semibold text-slate-800 dark:text-slate-100">{item.document_title}</span><span className="mt-1 block text-[11px] capitalize text-slate-500 dark:text-slate-400">{item.active_mode || 'Choose a mode'} · {item.expertise_level}</span><span className="mt-1 flex items-center gap-1 text-[10px] text-slate-400"><Clock3 className="h-3 w-3" />{new Date(item.updated_at).toLocaleString()}</span>
-            </button>)}
-          </div>
-        </aside>
-
-        <main className="min-w-0 space-y-5">
-          {!session && !selectedDocument && <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
-            <div><h2 className="text-base font-bold text-slate-900 dark:text-white">Your study PDFs</h2><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Upload lecture notes or a textbook PDF, or continue with a processed document.</p></div>
-            <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-indigo-300 bg-indigo-50/60 px-5 py-7 text-center hover:bg-indigo-50 dark:border-indigo-900 dark:bg-indigo-950/20 dark:hover:bg-indigo-950/40"><UploadCloud className="mb-2 h-6 w-6 text-indigo-600 dark:text-indigo-400" /><span className="text-sm font-semibold text-slate-800 dark:text-slate-100">Upload lecture notes, textbook, or study PDF</span><span className="mt-1 text-xs text-slate-500 dark:text-slate-400">Private to your account · PDF up to 50 MB</span><input type="file" accept="application/pdf,.pdf" className="sr-only" disabled={Boolean(uploadPhase)} onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; void handleUpload(file); }} /></label>
-            {uploadPhase && <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60" role="status" aria-live="polite"><Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-500" /><p className="min-w-0 truncate text-xs font-medium text-slate-700 dark:text-slate-200">{uploadPhase}</p></div>}
-            <div className="space-y-2">
-              {pageLoading && <div className="flex justify-center py-5"><Loader2 className="h-5 w-5 animate-spin text-indigo-500" /></div>}
-              {!pageLoading && documents.length === 0 && <p className="rounded-xl border border-dashed border-slate-200 p-5 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">You have not uploaded a study PDF yet.</p>}
-              {documents.map((doc) => <div key={doc.id} className="flex flex-col gap-3 rounded-xl border border-slate-200 p-3 sm:flex-row sm:items-center dark:border-slate-800">
-                <div className="flex min-w-0 flex-1 items-center gap-3"><div className="rounded-lg bg-slate-100 p-2 text-indigo-600 dark:bg-slate-800 dark:text-indigo-400"><FileText className="h-4 w-4" /></div><div className="min-w-0"><p className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">{doc.title}</p><p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{doc.page_count ? doc.page_count + ' pages · ' : ''}{new Date(doc.created_at).toLocaleDateString()}</p></div></div>
-                <div className="flex items-center justify-between gap-3 sm:justify-end"><span className={'inline-flex items-center gap-1 text-[11px] font-medium ' + (doc.status === 'ready' ? 'text-emerald-600 dark:text-emerald-400' : doc.status === 'failed' ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400')}>{doc.status === 'ready' ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Loader2 className={'h-3.5 w-3.5 ' + (doc.status === 'failed' ? '' : 'animate-spin')} />}{doc.status}</span>
-                  {doc.status === 'ready' ? <Button type="button" size="sm" onClick={() => selectDocument(doc)}>Select PDF</Button> : <Button type="button" size="sm" variant="outline" isLoading={processingId === doc.id} onClick={() => void processDocument(doc)}>{doc.status === 'failed' ? 'Retry processing' : 'Process PDF'}</Button>}</div>
-                {doc.error_message && <p className="basis-full text-xs text-rose-600 dark:text-rose-400">{doc.error_message}</p>}
-              </div>)}
+    <div className="max-w-5xl mx-auto space-y-6">
+      <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center"><BookOpen className="w-6 h-6" /></div>
+            <div>
+              <span className="text-[11px] uppercase tracking-wider font-bold text-indigo-600 dark:text-indigo-400">Your study library</span>
+              <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">AI PDF Learning</h1>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Organize course PDFs by subject and keep them in your private library.</p>
             </div>
-          </section>}
+          </div>
+          <Button variant="outline" onClick={() => void refresh(true)} disabled={refreshing || uploading} leftIcon={<RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />}>Refresh library</Button>
+        </div>
+      </section>
 
-          {!session && selectedDocument && <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">Selected PDF</p><h2 className="mt-1 flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white"><FileText className="h-4 w-4 shrink-0" />{selectedDocument.title}</h2></div><Button type="button" size="sm" variant="outline" onClick={() => setSelectedDocument(null)}>Choose another PDF</Button></div>
-            <div><h3 className="text-sm font-bold text-slate-900 dark:text-white">Choose your expertise level</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Saved once for this study session; switching modes will not ask again.</p></div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">{expertiseOptions.map((option) => <button key={option.value} type="button" disabled={busy} onClick={() => void startSession(option.value)} className="rounded-xl border border-slate-200 p-4 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/50 disabled:opacity-60 dark:border-slate-800 dark:hover:border-indigo-800 dark:hover:bg-indigo-950/30"><span className="block text-sm font-bold text-slate-900 dark:text-white">{option.title}</span><span className="mt-1 block text-xs leading-relaxed text-slate-500 dark:text-slate-400">{option.description}</span></button>)}</div>
-            {busy && <p className="flex items-center gap-2 text-xs text-indigo-600 dark:text-indigo-400"><Loader2 className="h-4 w-4 animate-spin" />Creating session…</p>}
-          </section>}
+      {pageError && <div role="alert" className="flex items-start gap-3 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 p-4 text-sm text-rose-800 dark:text-rose-200"><AlertCircle className="w-5 h-5 shrink-0" /><span className="flex-1">{pageError}</span><button onClick={() => void refresh(true)} className="font-semibold underline">Retry</button></div>}
 
-          {session && <section className="space-y-5">
-            <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-900"><div className="min-w-0"><p className="text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">Current study session</p><h2 className="mt-1 truncate text-sm font-bold text-slate-900 dark:text-white">{session.document_title}</h2><p className="mt-1 text-xs capitalize text-slate-500 dark:text-slate-400">{expertise || session.expertise_level} expertise · {session.document_id ? (selectedDocument?.page_count ? selectedDocument.page_count + ' pages' : 'Processed PDF') : 'Source PDF unavailable'}</p></div><Button type="button" variant="outline" size="sm" onClick={reset}>Start another session</Button></div>
-            {documentUnavailable && <Alert variant="warning" title="Source PDF unavailable">Saved answers and attempts remain available, but generation requires the original processed PDF.</Alert>}
-            <div className="flex flex-wrap gap-2" role="group" aria-label="Study mode"><Button type="button" variant={mode === 'explanation' ? 'primary' : 'outline'} onClick={() => void switchMode('explanation')} leftIcon={<BookOpen className="h-4 w-4" />}>Explanation</Button><Button type="button" variant={mode === 'quiz' ? 'primary' : 'outline'} onClick={() => void switchMode('quiz')} leftIcon={<CheckCircle2 className="h-4 w-4" />}>MCQ Quiz</Button></div>
-            {!mode && <div className="rounded-2xl border border-dashed border-slate-300 p-7 text-center dark:border-slate-700"><p className="text-sm font-semibold text-slate-800 dark:text-slate-100">Choose a study mode</p><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Your expertise level is already saved.</p></div>}
+      <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+          <label className="flex-1 space-y-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Organize by subject</span>
+            <span className="relative block">
+              <select value={selectedSubject} onChange={(event) => setSelectedSubject(event.target.value)} className="w-full appearance-none rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-4 py-3 pr-10 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <option value="">Select a subject</option>
+                {subjects.map((subject) => <option key={subject.id} value={subject.id}>{subject.name}</option>)}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-3 top-3.5 w-4 h-4 text-slate-400" />
+            </span>
+          </label>
+          <Button variant="outline" onClick={() => setSubjectModalOpen(true)} leftIcon={<FolderPlus className="w-4 h-4" />}>Create subject</Button>
+        </div>
 
-            {mode === 'explanation' && <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
-              <div><h3 className="text-base font-bold text-slate-900 dark:text-white">Ask about this PDF</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Answers are grounded in retrieved passages and cite the source pages.</p></div>
-              {turns.map((turn) => <article key={turn.id} className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800"><div><p className="text-[10px] font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">Your question · {turn.marks_requested}</p><p className="mt-1 whitespace-pre-wrap text-sm font-semibold text-slate-800 dark:text-slate-100">{turn.question}</p></div><div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300">{turn.answer}</div><p className="text-xs text-slate-500 dark:text-slate-400">Source: {session.document_title}{turn.source_pages.length > 0 ? ' · Pages ' + turn.source_pages.join(', ') : ' · No supporting pages found'}</p>{turn.insufficient_evidence && <p className="text-xs font-medium text-amber-700 dark:text-amber-400">The PDF did not provide enough evidence.</p>}</article>)}
-              <form onSubmit={(event) => void askQuestion(event)} className="space-y-3 rounded-xl bg-slate-50 p-4 dark:bg-slate-800/50">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Question <span className="text-rose-500">*</span><textarea required maxLength={1500} rows={3} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="What would you like explained from this document?" className="mt-1.5 w-full resize-y rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-900 dark:text-white" /></label>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Answer length <span className="text-rose-500">*</span><select required value={marks} onChange={(event) => setMarks(event.target.value)} className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white p-2.5 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-white"><option value="">Select marks</option>{['2', '5', '10', '15', 'custom'].map((value) => <option key={value} value={value}>{value === 'custom' ? 'Custom' : value + ' marks'}</option>)}</select></label>{marks === 'custom' && <Input label="Custom marks" type="number" required min="1" max="100" step="1" value={customMarks} onChange={(event) => setCustomMarks(event.target.value)} />}</div>
-                <div className="flex justify-end"><Button type="submit" isLoading={busy} disabled={!session.document_id} leftIcon={<Send className="h-3.5 w-3.5" />}>Generate answer</Button></div>
-              </form>
-            </section>}
+        <input ref={inputRef} type="file" accept=".pdf,application/pdf" multiple className="sr-only" onChange={(event) => event.target.files && void handleFiles(event.target.files)} />
+        <div
+          onDragEnter={(event) => { event.preventDefault(); setDragging(true); }}
+          onDragOver={(event) => event.preventDefault()}
+          onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }}
+          onDrop={(event) => { event.preventDefault(); setDragging(false); if (event.dataTransfer.files.length) void handleFiles(event.dataTransfer.files); }}
+          className={`rounded-2xl border-2 border-dashed p-7 sm:p-10 text-center transition-colors ${dragging ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/30' : 'border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/40'}`}
+        >
+          <div className="mx-auto mb-3 w-12 h-12 rounded-2xl bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shadow-xs"><UploadCloud className="w-6 h-6" /></div>
+          <h2 className="font-bold text-slate-900 dark:text-white">Drop PDFs here to upload</h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Multiple PDFs supported · Up to 25 MB each</p>
+          <Button className="mt-4" onClick={openPicker} disabled={uploading} leftIcon={<FileText className="w-4 h-4" />}>Choose PDF files</Button>
+          {!selectedSubject && <p className="mt-3 text-xs text-amber-700 dark:text-amber-300">Select or create a subject first.</p>}
+        </div>
 
-            {mode === 'quiz' && <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
-              {!selectedQuiz && <><div><h3 className="text-base font-bold text-slate-900 dark:text-white">Create a PDF-grounded quiz</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Questions, options, and explanations use retrieved document content.</p></div>
-                <form onSubmit={(event) => void makeQuiz(event)} className="space-y-3 rounded-xl bg-slate-50 p-4 dark:bg-slate-800/50"><Input label="Topic" required maxLength={200} value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="Enter a topic from the PDF" /><div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Number of questions <span className="text-rose-500">*</span><select required value={countChoice} onChange={(event) => setCountChoice(event.target.value)} className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white p-2.5 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-white"><option value="">Select count</option>{['5', '10', '15', '20', 'custom'].map((value) => <option key={value} value={value}>{value === 'custom' ? 'Custom' : value}</option>)}</select></label>{countChoice === 'custom' && <Input label="Custom count (1–30)" type="number" required min="1" max="30" step="1" value={customCount} onChange={(event) => setCustomCount(event.target.value)} />}</div><div className="flex justify-end"><Button type="submit" isLoading={busy} disabled={!session.document_id} leftIcon={<Sparkles className="h-4 w-4" />}>Generate quiz</Button></div></form></>}
-              {quizzes.length > 0 && <div className="space-y-2"><h4 className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">Previous quizzes and attempts</h4><div className="flex flex-wrap gap-2">{quizzes.map((quiz) => <Button key={quiz.id} type="button" size="sm" variant={selectedQuiz?.id === quiz.id ? 'secondary' : 'outline'} onClick={() => void openQuiz(quiz)}>{quiz.topic} · {quiz.question_count}</Button>)}</div></div>}
-              {selectedQuiz && attempt && <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-slate-800">
-                <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="text-sm font-bold text-slate-900 dark:text-white">{selectedQuiz.topic}</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{selectedQuiz.question_count} questions · {expertise || session.expertise_level} expertise</p></div>{attempt.status === 'submitted' && <span className="rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400">Score: {attempt.score}/{selectedQuiz.question_count}</span>}</div>
-                {attempts.length > 1 && <label className="block max-w-sm text-xs font-semibold text-slate-600 dark:text-slate-300">Attempts<select value={attempt.id} onChange={(event) => { const chosen = attempts.find((item) => item.id === event.target.value); if (chosen) { setAttempt(chosen); setQuestionIndex(0); } }} className="mt-1 w-full rounded-lg border border-slate-200 bg-white p-2 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-white">{attempts.map((item) => <option key={item.id} value={item.id}>{item.status === 'submitted' ? 'Score ' + item.score + '/' + selectedQuiz.question_count : 'In progress'} · {new Date(item.started_at).toLocaleString()}</option>)}</select></label>}
-                {currentQuestion && <><div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Question {questionIndex + 1} of {selectedQuiz.questions.length}</p><div className="flex gap-1">{selectedQuiz.questions.map((_, index) => <button key={index} type="button" onClick={() => setQuestionIndex(index)} aria-label={'Go to question ' + (index + 1)} className={'h-8 min-w-8 rounded-lg px-2 text-xs font-semibold ' + (index === questionIndex ? 'bg-indigo-600 text-white' : attempt.answers[String(index)] !== undefined ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300')}>{index + 1}</button>)}</div></div>
-                  <article className="rounded-xl border border-slate-200 p-4 dark:border-slate-800"><h4 className="text-sm font-semibold leading-relaxed text-slate-900 dark:text-white">{currentQuestion.question}</h4><div className="mt-3 space-y-2">{currentQuestion.options.map((option, optionIndex) => { const chosen = attempt.answers[String(questionIndex)] === optionIndex; const submitted = attempt.status === 'submitted'; const correct = submitted && currentQuestion.answer_index === optionIndex; return <button key={optionIndex} type="button" disabled={submitted} onClick={() => void chooseAnswer(questionIndex, optionIndex)} className={'flex w-full items-start gap-2 rounded-lg border p-3 text-left text-xs transition-colors ' + (correct ? 'border-emerald-400 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200' : chosen ? 'border-indigo-400 bg-indigo-50 text-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-200' : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800/60')}><span className="font-bold">{String.fromCharCode(65 + optionIndex)}.</span><span>{option}</span>{correct && <CheckCircle2 className="ml-auto h-4 w-4 shrink-0 text-emerald-600" />}</button>; })}</div>
-                    {attempt.status === 'submitted' && currentQuestion.answer_index !== undefined && <div className="mt-4 space-y-2 rounded-lg bg-slate-50 p-3 dark:bg-slate-800/50"><p className="text-xs font-semibold text-slate-800 dark:text-slate-100">Correct answer: {String.fromCharCode(65 + currentQuestion.answer_index)}. {currentQuestion.options[currentQuestion.answer_index]}</p><p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">{currentQuestion.explanation}</p><p className="text-xs text-slate-500 dark:text-slate-400">Source: {session.document_title} · Page{currentQuestion.source_pages.length === 1 ? '' : 's'} {currentQuestion.source_pages.join(', ')}</p></div>}</article>
-                  <div className="flex flex-wrap items-center justify-between gap-2"><Button type="button" variant="outline" size="sm" disabled={questionIndex === 0} onClick={() => setQuestionIndex((index) => Math.max(0, index - 1))} leftIcon={<ChevronLeft className="h-4 w-4" />}>Previous</Button><div className="flex gap-2">{questionIndex < selectedQuiz.questions.length - 1 ? <Button type="button" size="sm" onClick={() => setQuestionIndex((index) => Math.min(selectedQuiz.questions.length - 1, index + 1))} rightIcon={<ChevronRight className="h-4 w-4" />}>Next</Button> : attempt.status === 'in_progress' ? <Button type="button" size="sm" onClick={() => setConfirmSubmit(true)}>Submit quiz</Button> : <Button type="button" size="sm" variant="outline" onClick={() => void retryQuiz()} leftIcon={<Plus className="h-4 w-4" />}>Try again</Button>}</div></div></>}
-              </div>}
-            </section>}
+        {uploadStates.length > 0 && <div className="space-y-2" aria-live="polite">{uploadStates.map((item, index) => (
+          <div key={`${item.name}-${index}`} className={`rounded-xl border p-3 ${item.status === 'error' ? 'border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30' : 'border-indigo-100 dark:border-indigo-900 bg-indigo-50/60 dark:bg-indigo-950/20'}`}>
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200"><FileText className="w-4 h-4 shrink-0" /><span className="flex-1 truncate">{item.name}</span>{item.status === 'error' ? <X className="w-4 h-4 text-rose-500" /> : <span>{item.progress}%</span>}</div>
+            {item.status === 'error' ? <p className="mt-1 pl-6 text-xs text-rose-700 dark:text-rose-300">{item.message}</p> : <div className="mt-2 ml-6 h-1.5 rounded-full bg-indigo-100 dark:bg-slate-800 overflow-hidden"><div className="h-full bg-indigo-600 transition-all" style={{ width: `${item.progress}%` }} /></div>}
+          </div>
+        ))}</div>}
+      </section>
 
-            {mode === 'explanation' && quizzes.length > 0 && <section className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"><h3 className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">Saved quizzes in this session</h3><div className="mt-2 flex flex-wrap gap-2">{quizzes.map((quiz) => <Button key={quiz.id} type="button" size="sm" variant="outline" onClick={async () => { await switchMode('quiz'); await openQuiz(quiz); }}>{quiz.topic} · {quiz.question_count}</Button>)}</div></section>}
-          </section>}
-        </main>
-      </div>
-      <Modal isOpen={confirmSubmit} onClose={() => !busy && setConfirmSubmit(false)} title="Submit this quiz?" description="You will not be able to change answers after submission. Your score, explanations, and PDF page references will then be shown." maxWidth="sm"><div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={busy} onClick={() => setConfirmSubmit(false)}>Keep working</Button><Button type="button" isLoading={busy} onClick={() => void submitAttempt()}>Submit quiz</Button></div></Modal>
+      <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+        <div className="flex items-center justify-between gap-3 p-5 border-b border-slate-100 dark:border-slate-800">
+          <div><h2 className="font-bold text-slate-900 dark:text-white">Uploaded documents</h2><p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{subjects.find((subject) => subject.id === selectedSubject)?.name || 'Choose a subject to view its PDFs'}</p></div>
+          {loading && <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />}
+        </div>
+        {loading ? <div className="p-10 text-center text-sm text-slate-500">Loading your documents…</div>
+          : !selectedSubject ? <div className="p-10 text-center"><BookOpen className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-700" /><p className="mt-3 text-sm font-semibold text-slate-700 dark:text-slate-300">Create a subject to start your library</p><p className="mt-1 text-xs text-slate-500">Subjects help keep your course material organized.</p></div>
+            : documents.length === 0 ? <div className="p-10 text-center"><FileText className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-700" /><p className="mt-3 text-sm font-semibold text-slate-700 dark:text-slate-300">No PDFs in this subject yet</p><p className="mt-1 text-xs text-slate-500">Upload your first course document above.</p></div>
+              : <div className="divide-y divide-slate-100 dark:divide-slate-800">{documents.map((document) => <DocumentRow key={document.id} document={document} onDelete={() => { setDeleteError(''); setDeletingDocument(document); }} />)}</div>}
+      </section>
+
+      <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+          <label className="flex-1 space-y-1.5"><span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Select a PDF</span><select value={selectedDocumentId} onChange={(event) => setSelectedDocumentId(event.target.value)} disabled={!documents.length} className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-white disabled:opacity-60"><option value="">Choose a document</option>{documents.map((document) => <option key={document.id} value={document.id}>{document.filename} · {document.processing_status}</option>)}</select></label>
+          {canProcess && <Button onClick={() => void handleProcessDocument()} isLoading={processing} disabled={processing}>{selectedDocument?.processing_status === 'failed' || processingIsStale ? 'Retry text extraction' : 'Prepare for questions'}</Button>}
+        </div>
+        {selectedDocument?.error_message && <div role="status" className={`rounded-xl p-3 text-xs ${selectedDocument.processing_status === 'ready' ? 'border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200' : 'border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-200'}`}>{selectedDocument.error_message}</div>}
+      </section>
+
+      {selectedSubject && <PdfQuestionPanel key={selectedSubject} subjectId={selectedSubject} selectedDocument={selectedDocument} />}
+
+      <Modal isOpen={subjectModalOpen} onClose={() => !creatingSubject && setSubjectModalOpen(false)} title="Create a subject" description="Use a course or subject name to organize your PDFs.">
+        <form onSubmit={(event) => void handleCreateSubject(event)} className="space-y-4">
+          <label className="block space-y-1.5"><span className="text-xs font-semibold text-slate-700 dark:text-slate-300">Subject name</span><input autoFocus maxLength={100} value={newSubjectName} onChange={(event) => setNewSubjectName(event.target.value)} placeholder="e.g. Data Structures" className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" /></label>
+          <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={() => setSubjectModalOpen(false)} disabled={creatingSubject}>Cancel</Button><Button type="submit" isLoading={creatingSubject} disabled={!newSubjectName.trim()}>Create subject</Button></div>
+        </form>
+      </Modal>
+
+      <Modal isOpen={Boolean(deletingDocument)} onClose={() => !deleting && setDeletingDocument(null)} title="Remove this PDF?" description="The file and its library record will be removed from your account.">
+        {deleteError && <p role="alert" className="mb-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-700 dark:text-rose-300">{deleteError}</p>}
+        <p className="mb-5 text-sm text-slate-600 dark:text-slate-300">{deletingDocument?.filename}</p>
+        <div className="flex justify-end gap-2"><Button variant="ghost" onClick={() => setDeletingDocument(null)} disabled={deleting}>Cancel</Button><Button variant="danger" onClick={() => void confirmDelete()} isLoading={deleting} leftIcon={<Trash2 className="w-4 h-4" />}>Remove PDF</Button></div>
+      </Modal>
     </div>
   );
+};
+
+const DocumentRow: React.FC<{ document: PdfDocument; onDelete: () => void }> = ({ document, onDelete }) => {
+  const status = document.processing_status;
+  return <div className="flex items-center gap-3 sm:gap-4 p-4 sm:px-5">
+    <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0"><FileText className="w-5 h-5" /></div>
+    <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-slate-900 dark:text-white" title={document.filename}>{document.filename}</p><p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">{formatSize(document.file_size)} <span className="px-1">·</span> {formatDate(document.created_at)}</p>{document.error_message && <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">{document.error_message}</p>}</div>
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-bold capitalize ${status === 'uploaded' || status === 'ready' ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300' : status === 'failed' ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300' : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'}`}>{status === 'uploaded' || status === 'ready' ? <Check className="w-3 h-3" /> : status === 'failed' ? <AlertCircle className="w-3 h-3" /> : <Loader2 className="w-3 h-3 animate-spin" />}{status}</span>
+    <button type="button" onClick={onDelete} aria-label={`Remove ${document.filename}`} className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 transition-colors"><Trash2 className="w-4 h-4" /></button>
+  </div>;
 };

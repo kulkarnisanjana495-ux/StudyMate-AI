@@ -1,272 +1,208 @@
-import { supabase } from '../../lib/supabase';
+import { supabase, SUPABASE_ANON_KEY, SUPABASE_URL } from '../../lib/supabase';
 
-export type ExpertiseLevel = 'beginner' | 'intermediate' | 'expert';
-export type StudyMode = 'explanation' | 'quiz';
-export type DocumentStatus = 'uploading' | 'processing' | 'ready' | 'failed';
+export const PDF_BUCKET = 'pdf-learning';
+export const MAX_PDF_BYTES = 25 * 1024 * 1024;
 
-export interface LearningDocument {
+export interface PdfSubject {
   id: string;
   user_id: string;
-  title: string;
+  name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type PdfProcessingStatus = 'uploading' | 'uploaded' | 'processing' | 'ready' | 'failed';
+
+export interface PdfDocument {
+  id: string;
+  user_id: string;
+  subject_id: string;
+  filename: string;
   storage_path: string;
-  status: DocumentStatus;
-  page_count: number | null;
+  file_size: number;
+  content_type: string;
+  processing_status: PdfProcessingStatus;
   error_message: string | null;
+  processing_started_at: string | null;
   created_at: string;
   updated_at: string;
 }
 
-export interface StudySession {
-  id: string;
-  user_id: string;
-  document_id: string | null;
-  document_title: string;
-  expertise_level: ExpertiseLevel;
-  active_mode: StudyMode | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface ExplanationTurn {
-  id: string;
-  session_id: string;
-  user_id: string;
-  question: string;
-  marks_requested: string;
-  answer: string;
-  insufficient_evidence: boolean;
-  source_pages: number[];
-  created_at: string;
-}
-
-export interface GeneratedQuestion {
-  question: string;
-  options: string[];
-  source_pages: number[];
-  answer_index?: number;
-  explanation?: string;
-}
-
-export interface GeneratedQuiz {
-  id: string;
-  session_id: string;
-  user_id: string;
-  topic: string;
-  question_count: number;
-  questions: GeneratedQuestion[];
-  source_pages: number[];
-  created_at: string;
-}
-
-export interface QuizAttempt {
-  id: string;
-  quiz_id: string;
-  session_id: string;
-  user_id: string;
-  answers: Record<string, number>;
-  score: number | null;
-  status: 'in_progress' | 'submitted';
-  started_at: string;
-  submitted_at: string | null;
-}
-
-async function verifyCurrentUser(expectedUserId: string): Promise<void> {
+async function requireUserId(): Promise<string> {
   const { data, error } = await supabase.auth.getUser();
-  if (error || !data.user) throw new Error('Sign in to use AI Tutor.');
-  if (data.user.id !== expectedUserId) throw new Error('This action is only available for your own study data.');
+  if (error || !data.user) throw new Error('Your session has expired. Sign in again to continue.');
+  return data.user.id;
 }
 
-export async function listLearningDocuments(userId: string): Promise<LearningDocument[]> {
-  await verifyCurrentUser(userId);
-  const { data, error } = await supabase.from('pdf_learning_documents')
-    .select('id, user_id, title, storage_path, status, page_count, error_message, created_at, updated_at')
-    .eq('user_id', userId).order('updated_at', { ascending: false });
-  if (error) throw new Error('Your AI Tutor documents could not be loaded. Check that the AI Tutor database migration has been applied.');
-  return (data || []) as LearningDocument[];
+export async function listPdfSubjects(): Promise<PdfSubject[]> {
+  const userId = await requireUserId();
+  const { data, error } = await supabase
+    .from('pdf_subjects')
+    .select('*')
+    .eq('user_id', userId)
+    .order('name');
+  if (error) throw new Error(`Could not load subjects: ${error.message}`);
+  return (data || []) as PdfSubject[];
 }
 
-export async function uploadLearningDocument(userId: string, file: File): Promise<LearningDocument> {
-  await verifyCurrentUser(userId);
-  if (file.size <= 0 || file.size > 50 * 1024 * 1024) throw new Error('Choose a non-empty PDF up to 50 MB.');
-  if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) throw new Error('Choose a PDF file.');
-  const signature = new TextDecoder().decode(await file.slice(0, 1024).arrayBuffer());
-  if (!signature.includes('%PDF-')) throw new Error('The selected file does not contain a valid PDF signature.');
-  const path = userId + '/' + crypto.randomUUID() + '.pdf';
-  const { error: uploadError } = await supabase.storage.from('pdf-learning')
-    .upload(path, file, { contentType: 'application/pdf', upsert: false });
-  if (uploadError) throw new Error('PDF upload failed: ' + uploadError.message);
-  const { data, error } = await supabase.from('pdf_learning_documents').insert({
-    user_id: userId,
-    title: file.name.replace(/\.pdf$/i, '').trim() || 'Study PDF',
-    storage_path: path,
-    status: 'uploading',
-  }).select('id, user_id, title, storage_path, status, page_count, error_message, created_at, updated_at').single();
-  if (error || !data) {
-    const { error: cleanupError } = await supabase.storage.from('pdf-learning').remove([path]);
-    throw new Error('The PDF record could not be saved.' + (error ? ' ' + error.message : '') +
-      (cleanupError ? ' The uploaded file also could not be removed: ' + cleanupError.message : ''));
-  }
-  return data as LearningDocument;
-}
-
-export async function processLearningDocument(documentId: string): Promise<void> {
-  const { data, error } = await supabase.functions.invoke('process-pdf', { body: { document_id: documentId } });
+export async function createPdfSubject(name: string): Promise<PdfSubject> {
+  const userId = await requireUserId();
+  const cleanName = name.trim();
+  if (!cleanName || cleanName.length > 100) throw new Error('Subject names must be between 1 and 100 characters.');
+  const { data, error } = await supabase
+    .from('pdf_subjects')
+    .insert({ user_id: userId, name: cleanName })
+    .select('*')
+    .single();
   if (error) {
-    let detail = error.message;
-    try {
-      const response = (error as { context?: Response }).context;
-      if (response) detail = (await response.clone().json()).error || detail;
-    } catch { /* Use the SDK error message when no JSON response is available. */ }
-    throw new Error(detail);
+    if (error.code === '23505') throw new Error('You already have a subject with that name.');
+    throw new Error(`Could not create subject: ${error.message}`);
   }
-  if (data?.status !== 'ready') throw new Error(data?.error || 'The PDF is not ready yet.');
+  return data as PdfSubject;
 }
 
-export async function createStudySession(
-  userId: string,
-  document: LearningDocument,
-  expertiseLevel: ExpertiseLevel
-): Promise<StudySession> {
-  await verifyCurrentUser(userId);
-  const { data, error } = await supabase.from('pdf_study_sessions').insert({
-    user_id: userId,
-    document_id: document.id,
-    document_title: document.title,
-    expertise_level: expertiseLevel,
-    active_mode: null,
-  }).select('*').single();
-  if (error || !data) throw new Error('A study session could not be created: ' + (error?.message || 'No session returned.'));
-  return data as StudySession;
+export async function listPdfDocuments(subjectId?: string): Promise<PdfDocument[]> {
+  const userId = await requireUserId();
+  let query = supabase.from('pdf_documents').select('*').eq('user_id', userId);
+  if (subjectId) query = query.eq('subject_id', subjectId);
+  const { data, error } = await query.order('created_at', { ascending: false });
+  if (error) throw new Error(`Could not load documents: ${error.message}`);
+  return (data || []) as PdfDocument[];
 }
 
-export async function listStudySessions(userId: string): Promise<StudySession[]> {
-  await verifyCurrentUser(userId);
-  const { data, error } = await supabase.from('pdf_study_sessions').select('*')
-    .eq('user_id', userId).order('updated_at', { ascending: false });
-  if (error) throw new Error('Study history could not be loaded: ' + error.message);
-  return (data || []) as StudySession[];
+export function safePdfFilename(filename: string): string {
+  const base = filename
+    .normalize('NFKC')
+    .replace(/[^\w.() -]/g, '_')
+    .replace(/[. ]+$/g, '')
+    .slice(0, 240);
+  return base.toLowerCase().endsWith('.pdf') ? base : `${base || 'document'}.pdf`;
 }
 
-export async function updateStudyMode(sessionId: string, userId: string, mode: StudyMode): Promise<void> {
-  await verifyCurrentUser(userId);
-  const { error } = await supabase.from('pdf_study_sessions')
-    .update({ active_mode: mode, updated_at: new Date().toISOString() })
-    .eq('id', sessionId).eq('user_id', userId);
-  if (error) throw new Error('The selected study mode could not be saved: ' + error.message);
+export async function validatePdf(file: File): Promise<void> {
+  if (file.size <= 0 || file.size > MAX_PDF_BYTES) {
+    throw new Error(`${file.name}: PDF files must be smaller than 25 MB.`);
+  }
+  if (!file.name.toLowerCase().endsWith('.pdf')) {
+    throw new Error(`${file.name}: choose a file with a .pdf extension.`);
+  }
+  const signature = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+  if (new TextDecoder().decode(signature) !== '%PDF-') {
+    throw new Error(`${file.name}: the file does not have a valid PDF signature.`);
+  }
 }
 
-export async function listExplanationTurns(sessionId: string, userId: string): Promise<ExplanationTurn[]> {
-  await verifyCurrentUser(userId);
-  const { data, error } = await supabase.from('pdf_explanation_turns').select('*')
-    .eq('session_id', sessionId).eq('user_id', userId).order('created_at', { ascending: true });
-  if (error) throw new Error('Conversation history could not be loaded: ' + error.message);
-  return (data || []) as ExplanationTurn[];
-}
-
-export async function generateExplanation(input: {
-  sessionId: string;
-  question: string;
-  marks: string;
-  customMarks?: number;
-}): Promise<{ answer: string; insufficient_evidence: boolean; source_document: string; source_pages: number[] }> {
-  const { data, error } = await supabase.functions.invoke('pdf-study', {
-    body: { session_id: input.sessionId, mode: 'explanation', question: input.question, marks: input.marks, custom_marks: input.customMarks },
+function uploadWithProgress(path: string, file: File, onProgress: (percent: number) => void): Promise<void> {
+  return new Promise(async (resolve, reject) => {
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      if (error || !data.session?.access_token) throw new Error('Your session has expired. Sign in again to upload.');
+      const request = new XMLHttpRequest();
+      request.open('POST', `${SUPABASE_URL}/storage/v1/object/${PDF_BUCKET}/${path.split('/').map(encodeURIComponent).join('/')}`);
+      request.setRequestHeader('apikey', SUPABASE_ANON_KEY);
+      request.setRequestHeader('Authorization', `Bearer ${data.session.access_token}`);
+      request.setRequestHeader('Content-Type', 'application/pdf');
+      request.setRequestHeader('x-upsert', 'false');
+      request.upload.onprogress = (event) => {
+        if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
+      };
+      request.onerror = () => reject(new Error('Network error while uploading the PDF. Check your connection and retry.'));
+      request.onabort = () => reject(new Error('PDF upload was interrupted.'));
+      request.onload = () => {
+        if (request.status >= 200 && request.status < 300) resolve();
+        else {
+          let message = 'Storage upload failed. Please retry.';
+          try {
+            const body = JSON.parse(request.responseText) as { message?: string; error?: string; error_description?: string };
+            message = body.message || body.error_description || body.error || message;
+          } catch { /* Use the generic message for unexpected responses. */ }
+          reject(new Error(message));
+        }
+      };
+      request.send(file);
+    } catch (error) {
+      reject(error);
+    }
   });
-  if (error || data?.error) throw new Error(data?.error || error?.message || 'Answer generation failed.');
-  return data;
 }
 
-export async function saveExplanationTurn(
-  userId: string,
-  sessionId: string,
-  values: Omit<ExplanationTurn, 'id' | 'session_id' | 'user_id' | 'created_at'>
-): Promise<ExplanationTurn> {
-  await verifyCurrentUser(userId);
-  const { data, error } = await supabase.from('pdf_explanation_turns')
-    .insert({ ...values, user_id: userId, session_id: sessionId })
-    .select('*').single();
-  if (error || !data) throw new Error('The answer could not be saved to history: ' + (error?.message || 'No answer returned.'));
-  await supabase.from('pdf_study_sessions').update({ updated_at: new Date().toISOString() })
-    .eq('id', sessionId).eq('user_id', userId);
-  return data as ExplanationTurn;
+export async function uploadPdf(
+  file: File,
+  subjectId: string,
+  onProgress: (percent: number) => void
+): Promise<PdfDocument> {
+  const userId = await requireUserId();
+  if (!subjectId) throw new Error('Choose a subject before uploading PDFs.');
+  await validatePdf(file);
+
+  // The composite foreign key and RLS also validate that this subject belongs to userId.
+  const documentId = crypto.randomUUID();
+  const filename = safePdfFilename(file.name);
+  const storagePath = `${userId}/${subjectId}/${documentId}/${filename}`;
+  const { data: document, error: insertError } = await supabase
+    .from('pdf_documents')
+    .insert({
+      id: documentId,
+      user_id: userId,
+      subject_id: subjectId,
+      filename,
+      storage_path: storagePath,
+      file_size: file.size,
+      content_type: 'application/pdf',
+      processing_status: 'uploading',
+    })
+    .select('*')
+    .single();
+  if (insertError) throw new Error(`Could not prepare document upload: ${insertError.message}`);
+
+  try {
+    await uploadWithProgress(storagePath, file, onProgress);
+    const { data: updated, error: updateError } = await supabase
+      .from('pdf_documents')
+      .update({ processing_status: 'uploaded', error_message: null })
+      .eq('id', documentId)
+      .eq('user_id', userId)
+      .select('*')
+      .single();
+    if (updateError) throw new Error(`The PDF uploaded, but its status could not be saved: ${updateError.message}`);
+    return updated as PdfDocument;
+  } catch (uploadError) {
+    const reason = uploadError instanceof Error ? uploadError.message : 'Upload failed.';
+    const { error: storageCleanupError } = await supabase.storage.from(PDF_BUCKET).remove([storagePath]);
+    if (storageCleanupError) {
+      await supabase.from('pdf_documents').update({ processing_status: 'failed', error_message: reason }).eq('id', documentId).eq('user_id', userId);
+      throw new Error(`${reason} Cleanup could not be completed; the failed document is retained so you can retry deletion.`);
+    }
+    const { error: recordCleanupError } = await supabase.from('pdf_documents').delete().eq('id', documentId).eq('user_id', userId);
+    if (recordCleanupError) {
+      await supabase.from('pdf_documents').update({ processing_status: 'failed', error_message: reason }).eq('id', documentId).eq('user_id', userId);
+      throw new Error(`${reason} The uploaded file was removed, but its record could not be cleaned up. Refresh and retry deletion.`);
+    }
+    throw uploadError;
+  }
 }
 
-export async function generateQuiz(input: {
-  sessionId: string;
-  topic: string;
-  questionCount: number;
-}): Promise<GeneratedQuiz> {
-  const { data, error } = await supabase.functions.invoke('pdf-study', {
-    body: { session_id: input.sessionId, mode: 'quiz', topic: input.topic, question_count: input.questionCount },
-  });
-  if (error || data?.error) throw new Error(data?.error || error?.message || 'Quiz generation failed.');
-  return data;
+export async function openPdfSourcePage(document: PdfDocument, page: number): Promise<void> {
+  const userId = await requireUserId();
+  if (document.user_id !== userId) throw new Error('You cannot open another user’s PDF.');
+  if (!Number.isSafeInteger(page) || page < 1) throw new Error('This source page is invalid.');
+  const { data, error } = await supabase.storage
+    .from(PDF_BUCKET)
+    .createSignedUrl(document.storage_path, 60);
+  if (error || !data?.signedUrl) throw new Error('Could not open the PDF source page.');
+  window.open(`${data.signedUrl}#page=${page}`, '_blank', 'noopener,noreferrer');
 }
 
-export async function listGeneratedQuizzes(sessionId: string, userId: string): Promise<GeneratedQuiz[]> {
-  await verifyCurrentUser(userId);
-  const { data, error } = await supabase.from('pdf_generated_quizzes')
-    .select('id, session_id, user_id, topic, question_count, questions, source_pages, created_at')
-    .eq('session_id', sessionId).eq('user_id', userId).order('created_at', { ascending: false });
-  if (error) throw new Error('Quiz history could not be loaded: ' + error.message);
-  return (data || []) as GeneratedQuiz[];
-}
+export async function deletePdfDocument(document: PdfDocument): Promise<void> {
+  const userId = await requireUserId();
+  if (document.user_id !== userId) throw new Error('You cannot remove another user’s document.');
 
-export async function listQuizAttempts(quizId: string, userId: string): Promise<QuizAttempt[]> {
-  await verifyCurrentUser(userId);
-  const { data, error } = await supabase.from('pdf_quiz_attempts').select('*')
-    .eq('quiz_id', quizId).eq('user_id', userId).order('started_at', { ascending: false });
-  if (error) throw new Error('Quiz attempts could not be loaded: ' + error.message);
-  return (data || []) as QuizAttempt[];
-}
-
-export async function createQuizAttempt(userId: string, quiz: GeneratedQuiz): Promise<QuizAttempt> {
-  await verifyCurrentUser(userId);
-  const { data, error } = await supabase.from('pdf_quiz_attempts').insert({
-    quiz_id: quiz.id, session_id: quiz.session_id, user_id: userId, answers: {},
-  }).select('*').single();
-  if (error || !data) throw new Error('The quiz attempt could not be started: ' + (error?.message || 'No attempt returned.'));
-  return data as QuizAttempt;
-}
-
-export async function updateQuizAttempt(
-  userId: string,
-  attemptId: string,
-  values: { answers: Record<string, number> }
-): Promise<void> {
-  await verifyCurrentUser(userId);
-  const { error } = await supabase.from('pdf_quiz_attempts').update(values)
-    .eq('id', attemptId).eq('user_id', userId).eq('status', 'in_progress');
-  if (error) throw new Error('Quiz progress could not be saved: ' + error.message);
-}
-
-export interface QuizReviewAnswer {
-  answer_index: number;
-  explanation: string;
-}
-
-async function requestQuizReview(input: {
-  action: 'submit' | 'review';
-  attemptId: string;
-  answers?: Record<string, number>;
-}): Promise<{ attempt: QuizAttempt; answer_keys: QuizReviewAnswer[] }> {
-  const { data, error } = await supabase.functions.invoke('submit-pdf-quiz', { body: input });
-  if (error || data?.error) throw new Error(data?.error || error?.message || 'The quiz could not be submitted.');
-  return data;
-}
-
-export async function submitQuizAttempt(
-  userId: string,
-  attemptId: string,
-  answers: Record<string, number>
-): Promise<{ attempt: QuizAttempt; answer_keys: QuizReviewAnswer[] }> {
-  await verifyCurrentUser(userId);
-  return requestQuizReview({ action: 'submit', attemptId, answers });
-}
-
-export async function loadQuizReview(userId: string, attemptId: string): Promise<{
-  attempt: QuizAttempt; answer_keys: QuizReviewAnswer[];
-}> {
-  await verifyCurrentUser(userId);
-  return requestQuizReview({ action: 'review', attemptId });
+  const { error: storageError } = await supabase.storage.from(PDF_BUCKET).remove([document.storage_path]);
+  if (storageError) throw new Error(`The PDF file could not be removed: ${storageError.message}`);
+  const { error: recordError } = await supabase
+    .from('pdf_documents')
+    .delete()
+    .eq('id', document.id)
+    .eq('user_id', userId);
+  if (recordError) throw new Error(`The file was removed, but its record remains. Retry removal: ${recordError.message}`);
 }

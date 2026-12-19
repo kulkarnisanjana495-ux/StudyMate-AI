@@ -3,9 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import {
   FileText,
   HelpCircle,
+  Bot,
   Award,
   BookOpenCheck,
-  CalendarCheck,
   Briefcase,
   TrendingUp,
   User,
@@ -55,6 +55,13 @@ export const DashboardPage: React.FC = () => {
       tag: 'Exam Prep',
     },
     {
+      id: 'ai-tutor',
+      title: 'AI Tutor',
+      description: 'Conversational academic tutor aligned with college curriculums and engineering branches.',
+      icon: Bot,
+      tag: 'Interactive',
+    },
+    {
       id: 'quiz-mock',
       title: 'Quiz & Mock Test',
       description: 'Timed subject assessments with university grading criteria and detailed solutions.',
@@ -67,13 +74,6 @@ export const DashboardPage: React.FC = () => {
       description: 'Comprehensive chapter revisions, high-weightage topics, and formula cheat sheets.',
       icon: BookOpenCheck,
       tag: 'Readiness',
-    },
-    {
-      id: 'study-planner',
-      title: 'Study Planner',
-      description: 'Structured timetable schedules aligned with upcoming semester exams and internal tests.',
-      icon: CalendarCheck,
-      tag: 'Organization',
     },
     {
       id: 'aptitude',
@@ -176,9 +176,6 @@ export const DashboardPage: React.FC = () => {
                     <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 group-hover:bg-indigo-600 group-hover:text-white transition-colors flex items-center justify-center">
                       <Icon className="w-5 h-5" />
                     </div>
-                    <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 group-hover:bg-indigo-50 group-hover:text-indigo-600 dark:group-hover:bg-indigo-950/60 dark:group-hover:text-indigo-300 transition-colors">
-                      Coming soon
-                    </span>
                   </div>
 
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-1 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">

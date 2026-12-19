@@ -17,6 +17,8 @@ import { DashboardPage } from './pages/DashboardPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { CompleteProfilePage } from './pages/CompleteProfilePage';
 import { ModuleFeaturePage } from './pages/ModuleFeaturePage';
+import { PdfLearningPage } from './pages/PdfLearningPage';
+import { AptitudePracticePage } from './pages/AptitudePracticePage';
 
 // Route listener to automatically route password recovery tokens
 function AuthEventListener() {
@@ -80,6 +82,22 @@ export default function App() {
                 element={
                   <ProtectedRoute allowIncomplete>
                     <ProfilePage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/modules/pdf-learning"
+                element={
+                  <ProtectedRoute>
+                    <PdfLearningPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/modules/aptitude"
+                element={
+                  <ProtectedRoute>
+                    <AptitudePracticePage />
                   </ProtectedRoute>
                 }
               />
