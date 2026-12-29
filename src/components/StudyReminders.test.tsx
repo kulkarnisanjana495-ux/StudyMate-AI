@@ -5,7 +5,7 @@ import {createRoot} from 'react-dom/client';
 import {it,expect,vi,afterEach,beforeEach} from 'vitest';
 import {Reminders} from './StudyReminders';
 import {sendTest,connectDevice,disconnectDevice,permissionStatus} from '../lib/studyPush';
-import * as providers from '../../api/aiProviderService';
+import * as providers from '../../server/aiProviderService';
 
 const db=vi.hoisted(()=>({from:vi.fn(),auth:{getSession:vi.fn()}}));
 vi.mock('../lib/supabase',()=>({supabase:db}));

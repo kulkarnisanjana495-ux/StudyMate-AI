@@ -1,9 +1,9 @@
-﻿import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { fetchUploadedTimetableCards, generateSavedPlanner, readPlannerInputs } from '../pages/ExamPreparationPage';
 import { saveConfirmedExamSubjectPreferences } from '../services/ai/examTimetableSubjectService';
 import { preferenceDraft } from '../components/PreferenceDialog';
 import { allocateTriageDays, allocateEmergencyStudySessions } from '../components/EmergencyModePanel';
-import * as providers from '../../api/aiProviderService';
+import * as providers from '../../server/aiProviderService';
 import { supabase } from './supabase';
 import * as persistence from '../services/ai/examStudyPlanPersistence';
 import type { StudyTask } from './examPreparation';

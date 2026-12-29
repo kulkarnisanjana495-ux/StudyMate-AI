@@ -5,9 +5,9 @@ const { handleExamTimetableRequest } = vi.hoisted(() => ({
   handleExamTimetableRequest: vi.fn(),
 }));
 
-vi.mock('../src/services/ai/examTimetableService.js', () => ({ handleExamTimetableRequest }));
+vi.mock('../../src/services/ai/examTimetableService.js', () => ({ handleExamTimetableRequest }));
 
-import handler from './exam-timetable.js';
+import handler from '../../api/exam-timetable.js';
 
 describe('exam timetable text extraction endpoint', () => {
   beforeEach(() => {

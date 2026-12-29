@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatGroqError, readGroqError } from './groqError';
+import { formatGroqError, readGroqError } from '../../server/groqError';
 
 describe('Groq request error parsing', () => {
   it('extracts and sanitizes Groq HTTP 400 message, type, parameter and code', async () => {

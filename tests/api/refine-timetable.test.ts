@@ -1,6 +1,6 @@
 import { expect, it, vi, afterEach } from 'vitest';
-import handler from './refine-timetable';
-import * as providers from './aiProviderService';
+import handler from '../../api/refine-timetable';
+import * as providers from '../../server/aiProviderService';
 
 afterEach(() => { vi.restoreAllMocks(); });
 it('retires legacy draft enrichment including web searches', () => {

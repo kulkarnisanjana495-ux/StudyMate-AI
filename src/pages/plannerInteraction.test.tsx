@@ -1,4 +1,4 @@
-﻿// @vitest-environment jsdom
+// @vitest-environment jsdom
 import {File as NodeFile} from 'node:buffer';
 import {webcrypto} from 'node:crypto';
 import {act} from 'react';
@@ -8,7 +8,7 @@ import {saveExamStudyPlan} from '../services/ai/examStudyPlanPersistence';
 import {ExamPreparationPage} from './ExamPreparationPage';
 
 import {supabase} from '../lib/supabase';
-import * as providers from '../../api/aiProviderService';
+import * as providers from '../../server/aiProviderService';
 
 vi.mock('../hooks/useAuth',()=>({useAuth:()=>({user:{id:'student'},profile:{name:'Tester'},loading:false})}));
 vi.mock('../lib/supabase',()=>({supabase:{from:vi.fn(),rpc:vi.fn(),storage:{from:vi.fn()}},isSupabaseConfigured:()=>true}));

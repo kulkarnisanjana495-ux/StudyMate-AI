@@ -1,8 +1,8 @@
 import { performance } from 'node:perf_hooks';
 ﻿import { afterEach, expect, it, vi } from 'vitest';
-import handler from './generate-study-plan';
-import * as providers from './aiProviderService';
-import type { StudyTask } from '../src/lib/examPreparation';
+import handler from '../../api/generate-study-plan';
+import * as providers from '../../server/aiProviderService';
+import type { StudyTask } from '../../src/lib/examPreparation';
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); });
 

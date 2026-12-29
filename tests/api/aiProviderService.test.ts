@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AiProviderError, callAiWithFailover } from './aiProviderService';
+import { AiProviderError, callAiWithFailover } from '../../server/aiProviderService';
 
 const env = { NVIDIA_API_KEY: 'nvidia-secret', NVIDIA_MODEL: 'nvidia/model', GROQ_API_KEY: 'groq-secret', GROQ_STUDY_PLAN_MODEL: 'groq/model' };
 const ok = (content: string) => new Response(JSON.stringify({ choices: [{ message: { content } }], usage: { total_tokens: 10 } }), { status: 200 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { firstGroqKey, firstNvidiaKey, firstNonEmpty, mergeServerEnv } from './serverEnv';
+import { firstGroqKey, firstNvidiaKey, firstNonEmpty, mergeServerEnv } from '../../server/serverEnv';
 
 describe('server environment provider credentials', () => {
   it('uses the first non-empty key and does not let empty request values erase it', () => {

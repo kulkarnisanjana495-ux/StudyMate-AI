@@ -4,11 +4,11 @@ import { beforeEach, test, vi } from 'vitest';
 
 const { handleDeletion } = vi.hoisted(() => ({ handleDeletion: vi.fn() }));
 
-vi.mock('../src/services/ai/examTimetableDeletionService.js', () => ({
+vi.mock('../../src/services/ai/examTimetableDeletionService.js', () => ({
   handleExamTimetableDeletionRequest: handleDeletion,
 }));
 
-import handler from './exam-timetable-delete.js';
+import handler from '../../api/exam-timetable-delete.js';
 
 beforeEach(() => handleDeletion.mockReset());
 

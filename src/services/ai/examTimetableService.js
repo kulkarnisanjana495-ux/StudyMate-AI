@@ -1,4 +1,4 @@
-﻿import { createClient } from '@supabase/supabase-js';
+import { createClient } from '@supabase/supabase-js';
 import { extractDocxTextFromBuffer, extractTimetableTextFromSavedDocument } from './timetableDocumentTextExtractor.js';
 import { extractTimetableRowsFromText } from './timetableRowParser.js';
 
@@ -626,7 +626,7 @@ export async function handleExamTimetableRequest({
   let deterministicRows = extractTimetableRowsFromText(extractedText);
   if (documentId && !deterministicRows.some(row => row.subject && row.date && !row.validationIssues?.length)) {
     try {
-      const { recoverExamRows } = await import('../../../api/recoverExamRows.ts');
+      const { recoverExamRows } = await import('../../../server/recoverExamRows.ts');
       const key = JSON.stringify([user.id, documentId, storageReference.path]);
       if (!activeRecoveries.has(key)) {
         activeRecoveries.set(key, recoverExamRows(extractedText, env, requestId)

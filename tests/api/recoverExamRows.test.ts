@@ -1,5 +1,5 @@
-﻿import { expect, it, vi, afterEach } from 'vitest';
-import { recoverExamRows } from './recoverExamRows';
+import { expect, it, vi, afterEach } from 'vitest';
+import { recoverExamRows } from '../../server/recoverExamRows';
 afterEach(()=>{vi.restoreAllMocks()});
 
 it('uses the configured fallback only for extraction and returns reviewable document fields',async()=>{
