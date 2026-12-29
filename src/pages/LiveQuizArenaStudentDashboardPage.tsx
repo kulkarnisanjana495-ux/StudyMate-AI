@@ -120,6 +120,7 @@ export const LiveQuizArenaStudentDashboardPage: React.FC = () => {
   const [formName, setFormName] = useState('');
   const [formCollegeName, setFormCollegeName] = useState('');
   const [formCollegeId, setFormCollegeId] = useState<string | null>(null);
+  const [hostId, setHostId] = useState('');
   const [formUsn, setFormUsn] = useState('');
   const [formDepartment, setFormDepartment] = useState('');
   const [isCustomDepartment, setIsCustomDepartment] = useState(false);
@@ -387,7 +388,7 @@ export const LiveQuizArenaStudentDashboardPage: React.FC = () => {
       '';
 
     if (!effectiveCollegeId) {
-      setModalError('Please select your verified college before submitting.');
+      setModalError('Please select your profile college before submitting.');
       return;
     }
 
@@ -438,6 +439,7 @@ export const LiveQuizArenaStudentDashboardPage: React.FC = () => {
     setRequestSuccess('');
     try {
       const res = await submitStudentAcademicRequest({
+        host_admin_id: hostId.trim(),
         college_id: effectiveCollegeId,
         college_name: (formCollegeName || registeredCollegeName || '').trim() || undefined,
         full_name: cleanName,
@@ -452,7 +454,7 @@ export const LiveQuizArenaStudentDashboardPage: React.FC = () => {
       setUsn(cleanUsn);
       setIsModalOpen(false);
       await Promise.all([refreshProfile(), refresh()]);
-      setRequestSuccess('Academic details saved and submitted for college administrator verification.');
+      setRequestSuccess('Academic details saved and submitted for quiz host enrollment.');
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Your academic details could not be saved. Please try again.');
     } finally {
@@ -1014,7 +1016,7 @@ export const LiveQuizArenaStudentDashboardPage: React.FC = () => {
       </section>
 
       {error && <Alert variant="error" title="Live Quiz Arena">{error}</Alert>}
-      {requestSuccess && <Alert variant="success" title="Verification Request">{requestSuccess}</Alert>}
+      {requestSuccess && <Alert variant="success" title="Quiz enrollment">{requestSuccess}</Alert>}
 
       {/* Reopening Chance Banner */}
       {reopenableQuiz && (
@@ -1054,14 +1056,14 @@ export const LiveQuizArenaStudentDashboardPage: React.FC = () => {
             <div>
               <h2 className="text-sm font-bold text-amber-900 dark:text-amber-200">
                 {academicRequest?.status === 'pending'
-                  ? 'Academic profile verification pending'
+                  ? 'Quiz enrollment pending'
                   : academicRequest?.status === 'rejected'
-                    ? 'Academic profile verification rejected'
+                    ? 'Quiz enrollment rejected'
                     : 'Academic profile setup required'}
               </h2>
               <p className="mt-0.5 text-xs text-amber-800 dark:text-amber-300">
                 {academicRequest?.status === 'pending'
-                  ? 'Your cohort details have been submitted and are awaiting review and approval by your college administrator.'
+                  ? 'Enter the quiz host Admin ID to request enrollment. Only that host can review your request.'
                   : academicRequest?.status === 'rejected'
                     ? `Reason: ${academicRequest.rejection_reason || 'Information could not be verified'}. Please re-submit.`
                     : 'Submit your USN, department, and college cohort details to discover and join Live Quiz Arena quizzes.'}
@@ -1091,11 +1093,11 @@ export const LiveQuizArenaStudentDashboardPage: React.FC = () => {
               <div className="flex items-center gap-2">
                 <span className="inline-block w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
                 <h2 className="text-sm font-bold text-amber-900 dark:text-amber-200">
-                  Academic Profile Verification Pending
+                  Quiz enrollment pending
                 </h2>
               </div>
               <p className="mt-0.5 text-xs text-amber-800 dark:text-amber-300">
-                Your submitted academic profile ({registeredDepartment || 'Department'}, {registeredYear || 'Year pending'}) is awaiting administrator approval. You can discover matching quizzes below; joining live sessions requires college administrator verification.
+                Select Review Details and enter your quiz host Admin ID to request enrollment. You can still discover quizzes while waiting.
               </p>
             </div>
             <Button
@@ -1303,12 +1305,12 @@ export const LiveQuizArenaStudentDashboardPage: React.FC = () => {
           if (!submittingRequest) setIsModalOpen(false);
         }}
         title={academicRequest ? 'Update Academic Cohort Details' : 'Submit Academic Cohort Details'}
-        description="Provide your official college enrollment details. An authorized administrator from your college will review and approve your academic profile."
+        description="Provide self-reported details to enroll with your quiz host. This does not affect dashboard access."
       >
         <form onSubmit={handleAcademicSubmit} className="space-y-4">
           {modalError && <Alert variant="error" title="Academic Details Error">{modalError}</Alert>}
 
-          {/* 1. Student Name & Verified College */}
+          {/* 1. Student Name & College */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -1330,7 +1332,7 @@ export const LiveQuizArenaStudentDashboardPage: React.FC = () => {
               <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 dark:border-slate-800 dark:bg-slate-900/60">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    Verified College
+                    College
                   </span>
                   <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                     <Check className="h-3 w-3" /> Registered
@@ -1343,7 +1345,7 @@ export const LiveQuizArenaStudentDashboardPage: React.FC = () => {
             ) : (
               <div className="sm:col-span-2">
                 <CollegeSelector
-                  label="Verified College"
+                  label="College"
                   required
                   value={formCollegeName}
                   collegeId={formCollegeId}
@@ -1357,6 +1359,10 @@ export const LiveQuizArenaStudentDashboardPage: React.FC = () => {
             )}
           </div>
 
+          <label className="block text-sm">Quiz host Admin ID
+            <input required className="block w-full rounded border p-2 bg-transparent" value={hostId} onChange={e => setHostId(e.target.value)} />
+            Share these details and your email only with the quiz host whose ID you enter.
+          </label>
           {/* 2. USN Input */}
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -1462,7 +1468,7 @@ export const LiveQuizArenaStudentDashboardPage: React.FC = () => {
               Cancel
             </Button>
             <Button type="submit" isLoading={submittingRequest} disabled={submittingRequest || academicVerified}>
-              {submittingRequest ? 'Saving...' : 'Submit for Verification'}
+              {submittingRequest ? 'Saving...' : 'Request enrollment'}
             </Button>
           </div>
         </form>

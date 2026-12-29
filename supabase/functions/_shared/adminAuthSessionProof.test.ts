@@ -34,7 +34,9 @@ test('proof issuance follows successful attempt validation and uses its exact ma
 
 test('proof expiry is short-lived and malformed or expired issuance responses fail closed', () => {
   const now = 1_900_000_000_000;
-  assert.equal(ADMIN_AUTH_SESSION_PROOF_TTL_MS, 10 * 60 * 1000);
+  const extension = readFileSync(new URL('../../migrations/20261212100000_extend_admin_secret_session_proof_ttl.sql', import.meta.url), 'utf8');
+  assert.match(extension, /INTERVAL '2 hours'/);
+  assert.equal(ADMIN_AUTH_SESSION_PROOF_TTL_MS, 2 * 60 * 60 * 1000);
   assert.equal(isValidAdminProofExpiry(new Date(now + 60_000).toISOString(), now), true);
   assert.equal(isValidAdminProofExpiry(new Date(now - 1).toISOString(), now), false);
   assert.equal(isValidAdminProofExpiry('not-a-date', now), false);

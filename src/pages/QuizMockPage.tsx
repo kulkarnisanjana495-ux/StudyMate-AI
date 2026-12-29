@@ -122,9 +122,10 @@ export const QuizMockPage: React.FC<{ initialSection?: QuizSessionType }> = ({ i
     } finally { setBusy(false); }
   };
 
+  const generating = useRef(false);
   const generate = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!user) return;
+    if (!user || generating.current) return;
     const questionCount = countChoice === 'custom' ? Number(customCount) : Number(countChoice);
     if (!Number.isInteger(questionCount) || questionCount < 5 || questionCount > 50) {
       setError('Choose between 5 and 50 questions.');
@@ -139,6 +140,7 @@ export const QuizMockPage: React.FC<{ initialSection?: QuizSessionType }> = ({ i
       setError('Check the marks, negative marking, and test duration values.');
       return;
     }
+    generating.current = true;
     setBusy(true);
     setError('');
     setNotice('');
@@ -159,7 +161,7 @@ export const QuizMockPage: React.FC<{ initialSection?: QuizSessionType }> = ({ i
       await refreshHistory();
     } catch (generateError) {
       setError(generateError instanceof Error ? generateError.message : 'Questions could not be generated. Please retry.');
-    } finally { setBusy(false); }
+    } finally { generating.current = false; setBusy(false); }
   };
 
   const requestExamFullscreen = async (duringExam = false) => {

@@ -120,7 +120,6 @@ function archetypeStructureGuidance(archetype: TutorQuestionArchetype, marks: nu
     case 'draw_explain':
       return [
         'Question type detected: Diagram / Drawing Explanation.',
-        'Structure the answer cleanly: Topic heading (when appropriate) -> Clear disclaimer note -> Complete academic explanation (Introduction, Main Components & Functions, Working Principle & Ordered Sequence, Energy/Material/Data Transformations) -> ### How to Draw the Diagram (specific numbered step-by-step manual drawing instructions for an exam or notebook).',
         'CRITICAL: NEVER output ASCII/Unicode box art, text diagrams (`+---+`, `|`, `--->`, box-drawing glyphs), image placeholders, or structured diagram JSON tokens.',
       ].join(' ');
 
@@ -194,7 +193,7 @@ export function tutorMarkGuidance(marks: TutorMarkValue): string {
     7: 'For 7 marks, provide developed explanation with clear section headings, substantive technical points or step-by-step working, and relevant specifics tailored to the question without padding or forced conclusions.',
     8: 'For 8 marks, provide detailed, exam-oriented coverage using well-chosen sections and technical bullet points or sequential steps covering all parts of the question thoroughly without filler or repetitive conclusions.',
     10: 'For 10 marks, deliver thorough, structured exam coverage across the key principles, mechanisms/components, step-by-step working or comparisons where applicable, and domain nuances—without forcing irrelevant sections or boilerplate conclusions.',
-    15: 'For 15 marks, deliver comprehensive, high-depth exam coverage with well-organized sections, complete technical detail, mechanisms/classifications/steps where relevant, and equations or diagrams only when they clarify the topic—avoid padding or repetitive conclusions.',
+    15: 'For 15 marks, deliver comprehensive, high-depth exam coverage with well-organized sections, complete technical detail, mechanisms/classifications/steps where relevant, and equations only when they clarify the topic—avoid padding or repetitive conclusions.',
   } as Record<number, string>;
   if (exact[markCount]) return exact[markCount];
 
@@ -300,27 +299,10 @@ export function buildTutorPromptComponents(input: {
     tutorFormattingGuidance(markCount),
   ].join('\n\n');
 
-  const visualGuidance =
-    diagramMode === 'draw_only'
-      ? [
-          `Manual Diagram-Only Guidance: The student requested ONLY a diagram/flowchart/block diagram. Include this exact note verbatim at the top: "${DIAGRAM_ONLY_DISCLAIMER}"`,
-          'Do NOT draw or generate any visual diagram, ASCII/Unicode box art (`+---+`, `|`, `--->`), or JSON diagram tokens.',
-          'Provide: (1) an accurate list of the exact components/entities, labels, and directional relationships/connections for this specific topic' +
-            (input.hasPdf ? ' (grounded strictly in the supplied PDF excerpts)' : '') +
-            ', followed by (2) `### How to Draw the Diagram` containing clear, topic-specific numbered instructions explaining: which shapes/blocks to draw, how to arrange them on the page, exact text labels inside each box, exact directional arrows and connection labels, which independent circuits/paths/branches stay separate, and any key annotations or neatness tips.',
-        ].join(' ')
-      : diagramMode === 'explain_and_draw'
-        ? [
-            `Manual Diagram Guidance: The student asked for an explanation with a diagram/flowchart/block diagram. Include this exact note verbatim near the top of the answer (right after the title heading if present): "${DIAGRAM_REQUEST_DISCLAIMER}"`,
-            'Do NOT shorten or skip the written academic explanation — provide the FULL accurate written answer (introduction, main components and functions, working principle, ordered process sequence, important transformations, and key summary as warranted)' +
-              (input.hasPdf ? ' grounded in the supplied PDF excerpts with page citations.' : '.'),
-            'Then include a dedicated `### How to Draw the Diagram` section with practical, numbered step-by-step manual drawing instructions specifically tailored to this topic: (1) main components/blocks/nodes to draw, (2) spatial arrangement/layout on the page, (3) exact labels to write, (4) which components to connect and exact arrow directions, (5) which independent circuits, loops, or branches must remain separate, (6) essential annotations/decision branch labels, and (7) how to finish cleanly for an exam.',
-            'CRITICAL: NEVER draw ASCII/Unicode box diagrams (`+---+`, `|`, `--->`, ```text diagrams), NEVER emit diagram image placeholders, and do NOT emit empty headings like `**Diagram:**` or `Illustrative Diagram`.',
-          ].join(' ')
-        : '';
-
+  const visualGuidance = 'Include JSON field follow_ups (2-3 distinct relevant next questions).' +
+    (diagramMode === 'none' ? '' : ' The requested visual is handled separately. Explain relationships without manual drawing steps or placeholders.');
   const answerContract = input.hasPdf
-    ? 'Return JSON only with answer (string), insufficient_evidence (boolean), general_knowledge_answer (string), source_pages (integer array containing only supplied page numbers), claims (array of {"statement": string, "chunk_ids": string[], "source_pages": integer[]} linking each factual statement to the exact supporting Chunk IDs and PDF pages), and selected_visual_ids (always return []).'
+    ? 'Return JSON only with answer (string), insufficient_evidence (boolean), general_knowledge_answer (string), source_pages (integer array containing only supplied page numbers), claims (array of {"statement": string, "chunk_ids": string[], "source_pages": integer[]} linking each factual statement to the exact supporting Chunk IDs and PDF pages).' + (matchedVisuals.length ? ' Include selected_visual_ids (only IDs whose labels directly illustrate this exact topic, never by page alone, otherwise []).' : '')
     : 'Return JSON only with answer (string), insufficient_evidence set to false, general_knowledge_answer as an empty string, and source_pages as an empty integer array.';
 
   return {
@@ -330,8 +312,8 @@ export function buildTutorPromptComponents(input: {
     pageCitationRule: input.hasPdf ? `Cite only supplied page numbers: ${input.pageNumbers.join(', ') || 'none'}.` : '',
     answerContract,
     printedPageMap: input.printedPageMap,
-    visualCatalog: '',
-    compactVisualCatalog: '',
+    visualCatalog: formatVisualCatalog(matchedVisuals, false),
+    compactVisualCatalog: formatVisualCatalog(matchedVisuals, true),
   };
 }
 
@@ -352,6 +334,7 @@ export function buildTutorAnswerPrompt(input: {
     parts.systemInstructions,
     parts.metadataHeader,
     parts.visualGuidance,
+    parts.visualCatalog,
     parts.pageCitationRule,
     input.context ? 'Conversation history for follow-up context:\n' + input.context : '',
     parts.answerContract,

@@ -503,7 +503,7 @@ function assembleStructuredPromptText(input: {
     c.answerContract,
     'Current student question: ' + c.question,
     c.writtenAnswer
-      ? 'Complete Final Written Answer (AUTHORITATIVE SOURCE OF TRUTH — represent every component, stage, condition, branch, and relationship accurately):\n' +
+      ? 'Complete Final Written Answer (consistency context, not an exhaustive component list):\n' +
         c.writtenAnswer
       : '',
     c.revisionContext || '',
@@ -635,7 +635,7 @@ export function fitTutorPromptToBudget(
     c.answerContract,
     'Current student question: ' + c.question,
     c.writtenAnswer
-      ? 'Complete Final Written Answer (AUTHORITATIVE SOURCE OF TRUTH):\n' + c.writtenAnswer
+      ? 'Complete Final Written Answer (consistency context, not an exhaustive component list):\n' + c.writtenAnswer
       : '',
     c.revisionContext || '',
   ].filter(Boolean).join('\n\n');

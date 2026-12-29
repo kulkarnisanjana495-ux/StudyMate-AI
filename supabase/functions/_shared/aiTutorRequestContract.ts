@@ -4,6 +4,7 @@ import type { TutorDifficulty, TutorOutputIntent } from './aiTutorIntent.ts';
 export const AI_TUTOR_CONVERSATION_ACTIONS = [
   'ask',
   'edit_question',
+  'regenerate_diagram',
   'generate_quiz',
 ] as const;
 
@@ -360,7 +361,7 @@ export function validateTutorConversationRequest(
   }
 
   const rawMessageId = normalizeTutorUuid(body.message_id);
-  if (action === 'edit_question') {
+  if (action === 'edit_question' || action === 'regenerate_diagram') {
     if (!rawMessageId) {
       return {
         ok: false,

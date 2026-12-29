@@ -1204,7 +1204,7 @@ export function buildActiveAudienceFilterText(
     years.length ? formatYearLabel(years[0]) : 'All Years',
     divisions.length ? formatDivisionLabel(divisions[0]) : 'All Divisions',
     semesters.length ? formatSemesterLabel(semesters[0]) : 'All Semesters',
-  ].join(' - ');
+  ].join(' · ');
 }
 
 export function getDraftAudienceScope(audienceColleges?: string[] | null, defaultCollegeId = ''): string {
@@ -1591,6 +1591,7 @@ export interface LiveQuizStudentAcademicRequest {
 }
 
 export interface StudentSubmitAcademicRequestInput {
+  host_admin_id?: string;
   college_id: string;
   college_name?: string;
   full_name?: string;

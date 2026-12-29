@@ -13,6 +13,17 @@ export const supabase = createClient(
   SUPABASE_URL,
   SUPABASE_ANON_KEY,
   {
+    // Keep the SDK's token refresh and headers. Vite registers this route only
+    // in the development server for this project, never in a production build.
+    ...(import.meta.env?.DEV && import.meta.env.QUIZ_MOCK_LOOPBACK && typeof window !== 'undefined'
+      && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+      ? { global: { fetch: ((input, init) => {
+          const url = input instanceof Request ? input.url : String(input);
+          if (url === SUPABASE_URL + '/functions/v1/quiz-mock' && init?.method === 'POST') {
+            return fetch('/functions/v1/quiz-mock', { ...init, credentials: 'omit', redirect: 'error' });
+          }
+          return fetch(input, init);
+        }) as typeof fetch } } : {}),
     auth: {
       persistSession: true,
       autoRefreshToken: true,

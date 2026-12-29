@@ -20,7 +20,7 @@ export const VerifyEmailPage: React.FC = () => {
 
   const emailParam = searchParams.get('email') || user?.email || '';
   const [emailInput, setEmailInput] = useState(emailParam);
-  const isAdmin = searchParams.get('admin') === 'true' || user?.user_metadata?.role === 'admin';
+  const isAdmin = searchParams.get('admin') === 'true' || user?.app_metadata?.account_role === 'admin';
 
   const [resending, setResending] = useState(false);
   const [resendStatus, setResendStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -94,7 +94,7 @@ export const VerifyEmailPage: React.FC = () => {
                 variant="primary"
                 className="w-full"
                 size="lg"
-                onClick={() => navigate(isAdmin ? '/admin/secret-key-setup' : '/dashboard')}
+                onClick={() => navigate(isAdmin ? '/auth/callback?admin=true' : '/dashboard')}
                 rightIcon={<ArrowRight className="w-4 h-4" />}
               >
                 {isAdmin ? 'Setup Secret Key' : 'Go to Dashboard'}

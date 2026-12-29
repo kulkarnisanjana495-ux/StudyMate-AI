@@ -69,7 +69,7 @@ export const LiveQuizArenaStudentApprovalPage: React.FC = () => {
     setNotice('');
     try {
       await approveStudentAcademicRequest(request.id, selectedCollegeId);
-      setNotice(`Approved USN ${request.usn} for ${request.full_name}. Academic profile verified.`);
+      setNotice(`Approved USN ${request.usn} for ${request.full_name}. Quiz enrollment active.`);
       await loadRequests();
     } catch (approveError) {
       setError(approveError instanceof Error ? approveError.message : 'Could not approve student request.');
@@ -108,7 +108,7 @@ export const LiveQuizArenaStudentApprovalPage: React.FC = () => {
         'pending',
         pendingReason.trim() || undefined
       );
-      setNotice(`Moved USN ${pendingModalRequest.usn} (${pendingModalRequest.full_name}) to Pending. Verification revoked until next approval.`);
+      setNotice(`Moved USN ${pendingModalRequest.usn} (${pendingModalRequest.full_name}) to Pending. Enrollment paused.`);
       setPendingModalRequest(null);
       setPendingReason('');
       await loadRequests();
@@ -419,7 +419,7 @@ export const LiveQuizArenaStudentApprovalPage: React.FC = () => {
             </p>
             <textarea
               rows={3}
-              placeholder="e.g., USN does not match official college register or incorrect department entered."
+              placeholder="e.g., The requested quiz cohort does not match the selected department."
               value={rejectionReason}
               onChange={(e) => setRejectionReason(e.target.value)}
               className="w-full rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-900 outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
@@ -450,7 +450,7 @@ export const LiveQuizArenaStudentApprovalPage: React.FC = () => {
         >
           <div className="space-y-4">
             <p className="text-xs text-slate-600 dark:text-slate-300">
-              Moving this student back to <strong>Pending</strong> will revoke their verified designation and require explicit re-approval before they can join live quizzes. All submitted cohort details (USN, department, division, year) will be safely preserved.
+              Moving this student back to <strong>Pending</strong> will pause their Live Quiz enrollment and require explicit re-approval before they can join live quizzes. All submitted cohort details (USN, department, division, year) will be safely preserved.
             </p>
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">

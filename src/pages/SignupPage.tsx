@@ -25,11 +25,11 @@ export const SignupPage: React.FC = () => {
 
   React.useEffect(() => {
     if (user) {
-      if (user.user_metadata?.role === 'admin') {
+      if (user.app_metadata?.account_role === 'admin') {
         navigate('/live-quiz-arena/admin', { replace: true });
         return;
       }
-      const isEmailUnconfirmed = user.app_metadata?.provider === 'email' && !user.email_confirmed_at;
+      const isEmailUnconfirmed = !user.email_confirmed_at;
       if (!isEmailUnconfirmed) {
         if (profile && !isProfileComplete(profile)) {
           navigate('/complete-profile', { replace: true });

@@ -50,9 +50,7 @@ export const SessionTimeoutController: React.FC = () => {
   const resolveLoginDestination = useCallback((reason: LogoutReason): string => {
     const currentUser = userRef.current;
     const isAdminUser =
-      currentUser?.user_metadata?.role === 'admin' ||
-      Boolean(currentUser?.user_metadata?.admin_id) ||
-      currentUser?.user_metadata?.secret_setup_completed === true ||
+      currentUser?.app_metadata?.account_role === 'admin' ||
       locationPathRef.current.startsWith('/live-quiz-arena/admin') ||
       locationPathRef.current.startsWith('/admin');
     const basePath = isAdminUser ? '/admin/login' : '/login';

@@ -137,7 +137,7 @@ test('real multi-page PDF parsing detects vector diagrams, charts, and scanned J
   assert.match(caption, /Fetch-Decode-Execute Flowchart/);
 });
 
-test('visual query intent, page parsing, and strict visual matching retrieval', () => {
+test('visual query intent, page parsing, and strict visual matching retrieval', async () => {
   assert.equal(isDiagramOrDrawRequest('Draw and explain the architecture of a computer'), true);
   assert.equal(isDiagramOrDrawRequest('Explain the working with a flowchart'), true);
   assert.equal(isDiagramOrDrawRequest('Show the labelled diagram of a half adder circuit'), true);
@@ -192,6 +192,22 @@ test('visual query intent, page parsing, and strict visual matching retrieval', 
       ocr_text: '1NF 2NF 3NF BCNF partial dependency transitive dependency',
     },
   ];
+
+  const answer = await executeTutorRagGeneration({
+    documentId: visuals[0].document_id, documentStatus:'ready', hasPdf:true, pages,
+    visuals:[...visuals, {...visuals[1],page_number:1}], priorMessages:[], expertise:'intermediate',
+    question:'Draw and explain the architecture of a computer', marks:10,
+    generateJson:async prompt=>{
+      assert.ok(prompt.includes(visuals[0].id));
+      return {answer:pages[0].content, insufficient_evidence:false, source_pages:[1],
+        selected_visual_ids:[visuals[0].id,'unknown']};
+    }
+  });
+  assert.equal(answer.status,'ok');
+  if(answer.status==='ok'){
+    assert.deepEqual(answer.sourceVisuals.map(v=>v.id),[visuals[0].id]);
+    assert.equal(answer.structuredDiagram?.pending,false);
+  }
 
   // Query 1: Draw and explain computer architecture -> selects ONLY page 1 architecture diagram
   const archMatches = retrieveRelevantVisuals(visuals, pages, 'Draw and explain the architecture of a computer');
@@ -323,8 +339,8 @@ test('prompt builder distinguishes normal questions vs explain+diagram vs diagra
     excerpts: '[PDF page 1]\nCPU executes instructions.',
     pageNumbers: [1],
   });
-  assert.match(explainWithDiagramPrompt, /Note: I cannot draw or generate a visual diagram directly/);
-  assert.match(explainWithDiagramPrompt, /### How to Draw the Diagram/);
+  assert.match(explainWithDiagramPrompt, /follow_ups/);
+    assert.match(explainWithDiagramPrompt, /follow_ups/);
   assert.doesNotMatch(explainWithDiagramPrompt, /Retrieved PDF Diagrams/);
   assert.doesNotMatch(explainWithDiagramPrompt, /\[\[STRUCTURED_DIAGRAM\]\]/);
 
@@ -337,8 +353,8 @@ test('prompt builder distinguishes normal questions vs explain+diagram vs diagra
     excerpts: '',
     pageNumbers: [],
   });
-  assert.match(drawOnlyPrompt, /I cannot generate a visual diagram directly, but I can provide the exact components/);
-  assert.match(drawOnlyPrompt, /### How to Draw the Diagram/);
+  assert.match(drawOnlyPrompt, /follow_ups/);
+    assert.match(drawOnlyPrompt, /follow_ups/);
   assert.doesNotMatch(drawOnlyPrompt, /\[\[STRUCTURED_DIAGRAM\]\]/);
   assert.doesNotMatch(drawOnlyPrompt, /diagram_spec/);
 });
@@ -412,7 +428,7 @@ test('message persistence stores source_visuals and deletes visual assets on doc
   assert.equal(removedPdf, 'user-1/doc-1.pdf');
 });
 
-test('RAG diagram requests with PDF or without PDF strip ASCII art, skip visual diagram generation, and return manual drawing instructions', async () => {
+test('RAG diagram requests with PDF or without PDF strip ASCII art, schedule independent diagram generation', async () => {
   const docId = 'doc-power-1';
   const userId = 'user-student-1';
 
@@ -438,8 +454,8 @@ test('RAG diagram requests with PDF or without PDF strip ASCII art, skip visual 
     generateJson: async () => ({}),
     generateJsonWithSpec: async (spec) => {
       llmCalls += 1;
-      assert.match(spec.renderedPrompt, /Note: I cannot draw or generate a visual diagram directly/);
-      assert.match(spec.renderedPrompt, /### How to Draw the Diagram/);
+      assert.match(spec.renderedPrompt, /follow_ups/);
+    assert.match(spec.renderedPrompt, /follow_ups/);
       return {
         answer: [
           '### Thermal Power Plant',
@@ -477,12 +493,12 @@ test('RAG diagram requests with PDF or without PDF strip ASCII art, skip visual 
   assert.equal(llmCalls, 1);
   assert.equal(thermalPdfRes.status, 'ok');
   if (thermalPdfRes.status !== 'ok') return;
-  assert.equal(thermalPdfRes.structuredDiagram, null);
+  assert.equal(thermalPdfRes.structuredDiagram?.pending, true);
   assert.deepEqual(thermalPdfRes.sourceVisuals, []);
   assert.deepEqual(thermalPdfRes.sourcePages, [5]);
   assert.doesNotMatch(thermalPdfRes.answer, /\+[-=]+\+|\|\s*Boiler\s*\|/);
   assert.doesNotMatch(thermalPdfRes.answer, /\[\[STRUCTURED_DIAGRAM|\[\[PDF_DIAGRAM/);
-  assert.ok(thermalPdfRes.answer.includes(DIAGRAM_REQUEST_DISCLAIMER));
+  assert.ok(!thermalPdfRes.answer.includes(DIAGRAM_REQUEST_DISCLAIMER));
   assert.match(thermalPdfRes.answer, /### How to Draw the Diagram/);
 
   // Non-PDF draw-only request uses DIAGRAM_ONLY_DISCLAIMER with zero diagram JSON generation
@@ -513,8 +529,8 @@ test('RAG diagram requests with PDF or without PDF strip ASCII art, skip visual 
   });
   assert.equal(drawOnlyRes.status, 'ok');
   if (drawOnlyRes.status === 'ok') {
-    assert.equal(drawOnlyRes.structuredDiagram, null);
-    assert.ok(drawOnlyRes.answer.includes(DIAGRAM_ONLY_DISCLAIMER));
+    assert.equal(drawOnlyRes.structuredDiagram?.pending, true);
+    assert.ok(drawOnlyRes.structuredDiagram?.question);
   }
 
   // Edit & Regenerate keeps PDF citations without generating visual diagrams

@@ -206,7 +206,7 @@ export const LiveQuizArenaAdminProfileEditPage: React.FC = () => {
           Edit Administrator Profile
         </h1>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-          Update your verified identity credentials. These three fields deterministically construct your Live Quiz Arena Secret Code.
+          Update your profile details. These three fields deterministically construct your Live Quiz Arena Secret Code.
         </p>
       </header>
 
@@ -227,14 +227,14 @@ export const LiveQuizArenaAdminProfileEditPage: React.FC = () => {
             {/* Institution Affiliation (Read-only) */}
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Authorized College
+                Profile college
               </label>
               <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
                 <Building className="h-4 w-4 text-violet-500 shrink-0" />
-                <span className="font-semibold">{primaryCollege?.name || 'Authorized College'}</span>
+                <span className="font-semibold">{primaryCollege?.name || 'Profile college'}</span>
               </div>
               <p className="mt-1 text-[11px] text-slate-400">
-                Institutional affiliation is determined by your approved college membership.
+                You selected this college during signup. Email verification confirms ownership of your email address only.
               </p>
             </div>
 
@@ -316,7 +316,7 @@ export const LiveQuizArenaAdminProfileEditPage: React.FC = () => {
                 className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-mono text-slate-900 placeholder-slate-400 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               />
               <p className="mt-1 text-[11px] text-slate-400">
-                Institutional administrator identifier assigned by your college (e.g. BEC-CSE-024).
+                Choose a unique StudyMate Admin ID for login and quiz enrollment.
               </p>
             </div>
           </div>

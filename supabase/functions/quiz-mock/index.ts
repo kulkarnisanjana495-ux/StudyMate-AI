@@ -1,4 +1,4 @@
-﻿import { createClient } from 'npm:@supabase/supabase-js@2';
+import { createClient } from 'npm:@supabase/supabase-js@2';
 import { quizMockJsonResponse as corsJsonResponse, quizMockPreflightResponse } from '../_shared/quizMockCors.ts';
 import { parseQuizMockViolationRequest, QUIZ_MOCK_ACTIONS, validateQuizMockActionRequest } from '../_shared/quizMockContract.ts';
 import { deleteOwnedQuizMockSession } from '../_shared/quizMockDeletion.ts';
@@ -42,11 +42,11 @@ function logDatabaseFailure(operation: string, table: string, error: unknown): v
     operation,
     table,
     error_code: typeof databaseError?.code === 'string' ? databaseError.code : null,
-    error_message: typeof databaseError?.message === 'string' ? databaseError.message : 'Database operation failed without a returned error.',
   }));
 }
 function safeErrorCategory(error: unknown): string {
   const message = error instanceof Error ? error.message : '';
+  if (message === 'provider_timeout' || message === 'provider_rate_limited') return message;
   if (message === 'provider_unavailable') return 'provider_unavailable';
   if (message === 'provider_invalid_response') return 'provider_invalid_response';
   if (message === 'insufficient_unique_questions') return 'insufficient_unique_questions';
@@ -96,7 +96,7 @@ function configuredViolationLimit(): number {
 }
 
 async function getPreviousQuestionTexts(
-  admin: ReturnType<typeof createClient>,
+  admin: ReturnType<typeof serviceClient>,
   userId: string,
   input: QuizInput,
 ): Promise<string[]> {
@@ -144,6 +144,8 @@ function promptFor(input: QuizInput, excludedQuestionTexts: string[] = [], attem
 }
 
 async function readJsonResponse(response: Response): Promise<unknown> {
+  if (response.status === 429) throw new Error('provider_rate_limited');
+  if (response.status === 401 || response.status === 403) throw new Error('provider_credentials');
   if (!response.ok) throw new Error('provider_unavailable');
   try { return await response.json(); } catch { throw new Error('provider_invalid_response'); }
 }
@@ -155,9 +157,7 @@ function parseQuestionEnvelope(value: unknown): unknown {
   throw new Error('provider_invalid_response');
 }
 
-async function generateWithGroq(prompt: string): Promise<unknown> {
-  const key = Deno.env.get('GROQ_API_KEY');
-  if (!key) throw new Error('provider_unavailable');
+async function generateWithGroq(prompt: string, key: string, signal: AbortSignal): Promise<unknown> {
   const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
@@ -168,7 +168,7 @@ async function generateWithGroq(prompt: string): Promise<unknown> {
       temperature: 0.45,
       max_tokens: 12000,
     }),
-    signal: AbortSignal.timeout(45000),
+    signal, redirect: 'error',
   });
   const payload = asRecord(await readJsonResponse(response));
   const choices = payload && Array.isArray(payload.choices) ? payload.choices : [];
@@ -179,18 +179,16 @@ async function generateWithGroq(prompt: string): Promise<unknown> {
   return parseQuestionEnvelope(parsed);
 }
 
-async function generateWithGemini(prompt: string): Promise<unknown> {
-  const key = Deno.env.get('GEMINI_API_KEY');
-  if (!key) throw new Error('provider_unavailable');
+async function generateWithGemini(prompt: string, key: string, signal: AbortSignal): Promise<unknown> {
   const model = Deno.env.get('GEMINI_QUIZ_MODEL') || Deno.env.get('GEMINI_TUTOR_FALLBACK_MODEL') || 'gemini-3.5-flash-lite';
-  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
     body: JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: { responseMimeType: 'application/json', temperature: 0.45, maxOutputTokens: 12000 },
     }),
-    signal: AbortSignal.timeout(45000),
+    signal, redirect: 'error',
   });
   const payload = asRecord(await readJsonResponse(response));
   const candidates = payload && Array.isArray(payload.candidates) ? payload.candidates : [];
@@ -204,44 +202,56 @@ async function generateWithGemini(prompt: string): Promise<unknown> {
   return parseQuestionEnvelope(parsed);
 }
 
-async function generateQuestionCandidate(input: QuizInput, excludedQuestionTexts: string[], attempt: number) {
+async function generateQuestionCandidate(input: QuizInput, excludedQuestionTexts: string[], attempt: number, deadline: number) {
   const prompt = promptFor(input, excludedQuestionTexts, attempt);
-  let encounteredProvider = false;
-  let lastError: unknown;
-  for (const provider of [generateWithGroq, generateWithGemini]) {
-    try {
-      const generated = await provider(prompt);
-      encounteredProvider = true;
-      const normalized = normalizeGeneratedQuizQuestions(
-        generated, input.question_count, input.question_type, input.topic, input.difficulty, input.marks_per_question,
-      );
-      if (normalized) return normalized;
-      lastError = new Error('provider_invalid_response');
-    } catch (error) {
-      lastError = error;
+  let failure = 'provider_unavailable';
+  for (const [name, provider] of [['GROQ_API_KEY', generateWithGroq], ['GEMINI_API_KEY', generateWithGemini]] as const) {
+    const keys = new Set(['', '1', '_1', '_01', '2', '_2', '_02', '3', '_3', '_03']
+      .map(suffix => Deno.env.get(name + suffix)?.trim()).filter(Boolean));
+    for (const key of keys) {
+      if (!key) continue;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error('provider_timeout');
+      const signal = AbortSignal.timeout(Math.min(45000, remaining));
+      try {
+        const generated = await provider(prompt, key, signal);
+        const normalized = normalizeGeneratedQuizQuestions(
+          generated, input.question_count, input.question_type, input.topic, input.difficulty, input.marks_per_question,
+        );
+        if (normalized) return normalized;
+        failure = 'provider_invalid_response';
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : '';
+        if (reason === 'provider_credentials' || reason === 'provider_rate_limited') {
+          failure = reason === 'provider_credentials' ? 'provider_unavailable' : reason;
+          continue;
+        }
+        failure = signal.aborted ? 'provider_timeout' : reason === 'provider_invalid_response' ? reason : 'provider_unavailable';
+      }
+      // Model, response or transport failures call for a different provider.
+      break;
     }
   }
-  if (lastError instanceof Error && lastError.message === 'provider_invalid_response') throw lastError;
-  if (!encounteredProvider && !Deno.env.get('GROQ_API_KEY') && !Deno.env.get('GEMINI_API_KEY')) throw new Error('provider_unavailable');
-  throw new Error(encounteredProvider ? 'provider_invalid_response' : 'provider_unavailable');
+  throw new Error(failure);
 }
 
 async function generateQuestions(input: QuizInput, previousQuestionTexts: string[]) {
+  const deadline = Date.now() + 90000;
   return generateUniqueQuestionSet({
     questionCount: input.question_count,
     previousQuestionTexts,
     maxAttempts: 3,
-    generate: (excludedQuestionTexts, attempt) => generateQuestionCandidate(input, excludedQuestionTexts, attempt),
+    generate: (excludedQuestionTexts, attempt) => generateQuestionCandidate(input, excludedQuestionTexts, attempt, deadline),
   });
 }
 
-async function getOwnedSession(userClient: ReturnType<typeof createClient>, id: unknown, userId: string) {
+async function getOwnedSession(userClient: ReturnType<typeof serviceClient>, id: unknown, userId: string) {
   if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) return { session: null, error: 'A valid quiz session is required.' };
   const { data, error } = await userClient.from('quiz_mock_sessions').select('*').eq('id', id).eq('user_id', userId).maybeSingle();
   return error || !data ? { session: null, error: 'This quiz session was not found in your history.' } : { session: data, error: null };
 }
 
-async function finalizeSession(admin: ReturnType<typeof createClient>, session: Record<string, unknown>, status: 'submitted' | 'timed_out') {
+async function finalizeSession(admin: ReturnType<typeof serviceClient>, session: Record<string, unknown>, status: 'submitted' | 'timed_out') {
   const sessionId = session.id as string;
   const userId = session.user_id as string;
   const submittedAt = new Date().toISOString();
@@ -303,14 +313,24 @@ function configuredQuizMockOrigins(): string[] {
   return (Deno.env.get('QUIZ_MOCK_ALLOWED_ORIGINS') || '').split(',').map((origin) => origin.trim()).filter(Boolean);
 }
 
-function quizMockJsonResponse(request: Request, body: unknown, status = 200): Response {
-  return corsJsonResponse(request, body, status, configuredQuizMockOrigins());
-}
-
 Deno.serve(async (request) => {
-  if (request.method === 'OPTIONS') return quizMockPreflightResponse(request, configuredQuizMockOrigins());
-  if (request.method !== 'POST') return quizMockJsonResponse(request, { error: 'Method not allowed.' }, 405);
   const requestId = crypto.randomUUID();
+  const origins = configuredQuizMockOrigins();
+  const localDev = Deno.env.get('QUIZ_MOCK_ALLOW_LOCAL_DEV')?.trim().toLowerCase() === 'true';
+  let operation = 'unknown';
+  if (request.method === 'OPTIONS') {
+    const response = quizMockPreflightResponse(request, origins, localDev);
+    console.info(JSON.stringify({ event: 'quiz_mock_preflight', request_id: requestId,
+      allowed: response.headers.has('Access-Control-Allow-Origin') }));
+    return response;
+  }
+  function quizMockJsonResponse(req: Request, body: unknown, status = 200): Response {
+    const response = corsJsonResponse(req, body, status, origins, localDev);
+    response.headers.set('x-request-id', requestId);
+    console.info(JSON.stringify({ event: 'quiz_mock_response', request_id: requestId, action: operation, status }));
+    return response;
+  }
+  if (request.method !== 'POST') return quizMockJsonResponse(request, { error: 'Method not allowed.' }, 405);
   try {
     const authorization = request.headers.get('Authorization');
     if (!authorization) return quizMockJsonResponse(request, { error: 'Sign in to use Quiz & Mock Test.' }, 401);
@@ -325,20 +345,30 @@ Deno.serve(async (request) => {
     if (authError || !auth.user) return quizMockJsonResponse(request, { error: 'Your session is invalid. Sign in again.' }, 401);
     const body = asRecord(await request.json());
     if (!body) return quizMockJsonResponse(request, { error: 'A valid quiz action is required.' }, 400);
-    const requestedAction = typeof body.action === 'string' ? body.action.slice(0, 80) : '(missing or non-string)';
+    const requestedAction = Object.values(QUIZ_MOCK_ACTIONS).find(a => a === body.action) || 'unknown';
+    operation = requestedAction;
     console.info(JSON.stringify({ event: 'quiz_mock_request', request_id: requestId, action: requestedAction,
       has_session_id: typeof body.session_id === 'string' && body.session_id.length > 0,
       has_question_id: typeof body.question_id === 'string' && body.question_id.length > 0 }));
     const validatedAction = validateQuizMockActionRequest(body);
     if (!validatedAction.ok) {
       console.warn(JSON.stringify({ event: 'quiz_mock_action_rejected', request_id: requestId,
-        action: validatedAction.receivedAction, reason: validatedAction.reason }));
+        action: requestedAction, reason: validatedAction.reason }));
       return quizMockJsonResponse(request, validatedAction.reason === 'unknown_action'
-        ? { error: 'Unknown quiz action.', received_action: validatedAction.receivedAction, supported_actions: Object.values(QUIZ_MOCK_ACTIONS) }
+        ? { error: 'Unknown quiz action.', received_action: requestedAction, supported_actions: Object.values(QUIZ_MOCK_ACTIONS) }
         : { error: 'Quiz action is missing required fields.', missing_fields: validatedAction.missing }, 400);
     }
     const action = validatedAction.action;
     console.info(JSON.stringify({ event: 'quiz_mock_dispatch', request_id: requestId, action }));
+    if (action === QUIZ_MOCK_ACTIONS.history) {
+      const { data, error } = await userClient.from('quiz_mock_sessions').select('*, quiz_mock_results(*)')
+        .eq('user_id', auth.user.id).order('created_at', { ascending: false }).limit(100);
+      if (error) {
+        logDatabaseFailure('SELECT', 'quiz_mock_sessions', error);
+        return quizMockJsonResponse(request, { error: 'Quiz history could not be loaded.', error_category: 'database' }, 500);
+      }
+      return quizMockJsonResponse(request, { sessions: data || [] });
+    }
     const admin = serviceClient();
 
     if (action === QUIZ_MOCK_ACTIONS.generate) {
@@ -415,12 +445,6 @@ Deno.serve(async (request) => {
       return quizMockJsonResponse(request, { session, questions: sanitizeQuizQuestions(questions as Array<Record<string, unknown>>) });
     }
 
-    if (action === QUIZ_MOCK_ACTIONS.history) {
-      const { data, error } = await userClient.from('quiz_mock_sessions').select('*, quiz_mock_results(*)')
-        .eq('user_id', auth.user.id).order('created_at', { ascending: false }).limit(100);
-      if (error) return quizMockJsonResponse(request, { error: 'Quiz history could not be loaded.' }, 500);
-      return quizMockJsonResponse(request, { sessions: data || [] });
-    }
 
     if (action === QUIZ_MOCK_ACTIONS.deleteSession) {
       const deletion = await deleteOwnedQuizMockSession(body.session_id, auth.user.id, {
@@ -479,18 +503,16 @@ Deno.serve(async (request) => {
         return quizMockJsonResponse(request, {
           error: 'This security event could not be recorded. Your test remains active; please retry.',
           error_code: typeof databaseError?.code === 'string' ? databaseError.code : 'empty_rpc_result',
-          error_detail: typeof databaseError?.message === 'string'
-            ? databaseError.message.slice(0, 300)
-            : 'The security RPC returned no event count.',
           request_id: requestId,
         }, 500);
       }
-      const violation = recordedRows[0] as {
+      const violation = { ...recordedRows[0] } as {
         violation_count: number;
         max_violations: number;
         remaining_attempts: number;
         recorded: boolean;
       };
+      violation.remaining_attempts ??= Math.max(0, violation.max_violations - violation.violation_count);
       if (shouldAutoSubmitQuizMock(violation.violation_count, violation.max_violations)) {
         const result = await finalizeSession(admin, { ...session, violation_count: violation.violation_count }, 'submitted');
         return quizMockJsonResponse(request, { ...violation, auto_submitted: true, result });
@@ -618,10 +640,11 @@ Deno.serve(async (request) => {
     return quizMockJsonResponse(request, { session, questions: sanitizeQuizQuestions(questions as Array<Record<string, unknown>>), responses: responseRows, answer_keys: answerKeys, result });
   } catch (error) {
     const category = safeErrorCategory(error);
-    console.error(JSON.stringify({ event: 'quiz_mock_request_failed', error_category: category }));
-    const status = category === 'provider_invalid_response' || category === 'provider_unavailable' ? 502 : 500;
+    console.error(JSON.stringify({ event: 'quiz_mock_request_failed', request_id: requestId, action: operation, error_category: category }));
+    const status = category === 'provider_timeout' ? 504 : category === 'provider_rate_limited' ? 429
+      : category.startsWith('provider_') ? 502 : 500;
     const message = status === 502 ? 'Question generation is temporarily unavailable or returned invalid questions. Please retry.' : 'Quiz & Mock Test could not complete this request. Please retry.';
-    return quizMockJsonResponse(request, { error: message }, status);
+    return quizMockJsonResponse(request, { error: message, error_category: category }, status);
   }
 });
 

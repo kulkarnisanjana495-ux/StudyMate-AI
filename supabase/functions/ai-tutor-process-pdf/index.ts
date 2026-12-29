@@ -2,13 +2,13 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 import * as pdfjs from 'npm:pdfjs-dist@4.10.38/legacy/build/pdf.mjs';
 import { corsHeaders, jsonResponse } from '../_shared/cors.ts';
 import {
-  extractEmbeddedJpegImagesFromPdfBytes,
+  readTutorIndex,
   normalizeTutorVisualType,
   type TutorVisualBoundingBox,
   type TutorVisualType,
 } from '../_shared/aiTutorVisuals.ts';
 import {
-  analyzeVisualWithGemini,
+  analyzeVisualWithGemini, fallbackVisualMetadata,
   runWithConcurrency,
   type VisualEnrichmentOutput,
 } from './visionEnrichment.ts';
@@ -21,9 +21,9 @@ import {
 import { embedTexts } from '../_shared/gemini.ts';
 
 const BUCKET = 'ai-tutor-pdfs';
-const MAX_PAGES = 250;
+const MAX_PAGES = 1000;
 const MAX_PAGE_TEXT = 24000;
-const MAX_VISUALS_PER_DOCUMENT = 90;
+
 const SCANNED_TEXT_THRESHOLD = 25;
 const EMBEDDING_BATCH_SIZE = 60;
 
@@ -73,6 +73,7 @@ async function generateChunkEmbeddingsWithRetry(
       }
     }
 
+    if (!batchVectors) break;
     if (batchVectors && batchVectors.length === batch.length) {
       for (let idx = 0; idx < batch.length; idx += 1) {
         vectors[offset + idx] = batchVectors[idx];
@@ -148,7 +149,7 @@ function parseClientVisuals(
       pageNumber > numPages ||
       !Number.isInteger(visualIndex) ||
       visualIndex < 1 ||
-      visualIndex > 20 ||
+
       !storagePath.startsWith(prefix) ||
       storagePath.includes('..') ||
       !normalizeMimeType(candidate.mime_type, storagePath)
@@ -184,7 +185,7 @@ function parseClientVisuals(
       bbox,
     });
 
-    if (parsed.length >= MAX_VISUALS_PER_DOCUMENT) break;
+
   }
 
   return parsed;
@@ -232,6 +233,33 @@ Deno.serve(async (request) => {
       .eq('user_id', auth.user.id)
       .maybeSingle();
     if (docError || !document) return jsonResponse({ error: 'The uploaded AI Tutor PDF was not found.' }, 404);
+    // Each batch is independent. Never reparse the document or reset its status here.
+    if (body.visual_batch === true) {
+      try {
+        const key = Deno.env.get('GEMINI_API_KEY');
+        if (!key || !Array.isArray(body.visuals) || body.visuals.length>6) return jsonResponse({vision_available:false});
+        const items=parseClientVisuals(body.visuals,auth.user.id,document.id,MAX_PAGES);
+        const {data:prior}=await supabase.from('ai_tutor_pdf_visuals').select('storage_path,description,caption')
+          .eq('document_id',document.id).eq('user_id',authenticatedUserId).in('storage_path',items.map(item=>item.storage_path));
+        const pending=items.filter(item=>!prior?.some(row=>row.storage_path===item.storage_path && row.description && row.description!==row.caption));
+        if(!pending.length)return jsonResponse({vision_available:true});
+        const results=await runWithConcurrency(pending,3,async item=>{
+          const {data:blob}=await supabase.storage.from(BUCKET).download(item.storage_path);
+          if(!blob || blob.size>6000000 || blob.size<64)return null;
+          const info=await analyzeVisualWithGemini({
+            ...item, mime_type:item.mime_type||'image/png', caption:item.caption||'',surrounding_text:'',
+            suggested_type:normalizeTutorVisualType(item.visual_type,'diagram'),bytes:new Uint8Array(await blob.arrayBuffer())
+          },{geminiApiKey:key});
+          if(!info.analyzed)return null;
+          return {...item,document_id:document.id,user_id:authenticatedUserId,visual_type:info.visual_type,
+            title:info.title,description:info.description,ocr_text:info.ocr_text};
+        });
+        const rows=results.filter(Boolean);
+        if(!rows.length)return jsonResponse({vision_available:false});
+        const {error}=await serviceClient.from('ai_tutor_pdf_visuals').upsert(rows,{onConflict:'document_id,page_number,visual_index'});
+        return jsonResponse({vision_available:!error});
+      } catch {return jsonResponse({vision_available:false});}
+    }
     const hasClientVisualPayload = Array.isArray(body.visuals) && body.visuals.length > 0;
     const forceVisualReindex = body.visuals_only === true || hasClientVisualPayload;
 
@@ -258,7 +286,7 @@ Deno.serve(async (request) => {
       const hasIndexedPages = (existingPagesCount || 0) > 0;
       const hasIndexedChunks = chunksSchemaMissing || (existingChunksResult.count || 0) > 0;
       const hasIndexedVisuals = visualsSchemaMissing || (existingVisualsResult.count || 0) > 0;
-      if (hasIndexedPages && hasIndexedChunks && hasIndexedVisuals) {
+      if (hasIndexedPages && hasIndexedChunks) {
         return jsonResponse({
           document_id: document.id,
           status: 'ready',
@@ -291,7 +319,8 @@ Deno.serve(async (request) => {
     const rawPageTexts = new Map<number, string>();
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
       const page = await pdf.getPage(pageNumber);
-      const text = await page.getTextContent();
+      const text = await page.getTextContent().catch(()=>({items:[]}));
+      page.cleanup();
       const pageText = extractStructuredPageTextFromPdfItems(text.items as PdfTextItemLike[]);
       if (pageText) {
         rawPageTexts.set(pageNumber, pageText.slice(0, MAX_PAGE_TEXT));
@@ -299,103 +328,27 @@ Deno.serve(async (request) => {
     }
 
     const clientVisuals = parseClientVisuals(body.visuals, auth.user.id, document.id, pdf.numPages);
-    const validatedAssets: ValidatedVisualAsset[] = [];
-
-    if (clientVisuals.length > 0) {
-      const downloaded = await runWithConcurrency(clientVisuals, 4, async (item) => {
-        const { data: visualBlob, error: visualDownloadError } = await serviceClient.storage
-          .from(BUCKET)
-          .download(item.storage_path);
-        if (visualDownloadError || !visualBlob) return null;
-        const visualBytes = new Uint8Array(await visualBlob.arrayBuffer());
-        if (visualBytes.byteLength < 64) return null;
-        return {
-          page_number: item.page_number,
-          visual_index: item.visual_index,
-          storage_path: item.storage_path,
-          mime_type: normalizeMimeType(item.mime_type, item.storage_path) || 'image/png',
-          width: item.width ?? null,
-          height: item.height ?? null,
-          suggested_type: normalizeTutorVisualType(item.visual_type, 'diagram'),
-          caption: item.caption || '',
-          bbox: item.bbox ?? null,
-          bytes: visualBytes,
-        } satisfies ValidatedVisualAsset;
-      });
-
-      for (const asset of downloaded) {
-        if (asset) validatedAssets.push(asset);
-      }
-    } else {
-      // Server-side fallback when PDF is processed without browser visual uploads
-      // (for example, direct backend calls or JPEG-embedded scanned PDFs).
-      const embeddedJpegs = extractEmbeddedJpegImagesFromPdfBytes(pdfBytes, Math.min(24, MAX_VISUALS_PER_DOCUMENT));
-      if (embeddedJpegs.length > 0) {
-        const uploadedFallback = await runWithConcurrency(embeddedJpegs, 3, async (img, idx) => {
-          const guessedPage = Math.min(pdf.numPages, Math.max(1, idx + 1));
-          const storagePath = `${auth.user.id}/visuals/${document.id}/embedded-${guessedPage}-${idx + 1}.jpg`;
-          const { error: uploadErr } = await serviceClient.storage
-            .from(BUCKET)
-            .upload(storagePath, img.bytes, { contentType: 'image/jpeg', upsert: true });
-          if (uploadErr) return null;
-          const isLowText = (rawPageTexts.get(guessedPage) || '').length < SCANNED_TEXT_THRESHOLD;
-          return {
-            page_number: guessedPage,
-            visual_index: idx + 1,
-            storage_path: storagePath,
-            mime_type: 'image/jpeg' as const,
-            width: img.width,
-            height: img.height,
-            suggested_type: (isLowText ? 'scanned_page' : 'diagram') as TutorVisualType,
-            caption: '',
-            bbox: null,
-            bytes: img.bytes,
-          } satisfies ValidatedVisualAsset;
-        });
-
-        for (const asset of uploadedFallback) {
-          if (asset) validatedAssets.push(asset);
-        }
-      }
-    }
-
     const geminiApiKey = Deno.env.get('GEMINI_API_KEY') || null;
-    const visionModel = Deno.env.get('GEMINI_TUTOR_FALLBACK_MODEL') || 'gemini-2.5-flash';
-
-    const enrichedAssets = await runWithConcurrency(validatedAssets, 3, async (asset) => {
-      const surroundingText = rawPageTexts.get(asset.page_number) || '';
-      const enrichment: VisualEnrichmentOutput = await analyzeVisualWithGemini(
-        {
-          page_number: asset.page_number,
-          visual_index: asset.visual_index,
-          mime_type: asset.mime_type,
-          caption: asset.caption,
-          surrounding_text: surroundingText,
-          suggested_type: asset.suggested_type,
-          bytes: asset.bytes,
-        },
-        { geminiApiKey, model: visionModel },
-      );
-
-      // Keep scanned pages even if flagged; skip pure decorative logos only when page already has rich text
-      if (enrichment.is_decorative && asset.suggested_type !== 'scanned_page' && surroundingText.length > 80) {
-        await serviceClient.storage.from(BUCKET).remove([asset.storage_path]).catch(() => undefined);
-        return null;
-      }
-
-      return {
-        asset,
-        enrichment,
-      };
+    // Browser crops have an actual page association. Raw JPEG stream order does not.
+    const cached=await readTutorIndex((from,to)=>supabase.from('ai_tutor_pdf_visuals')
+      .select('storage_path,visual_type,title,description,ocr_text,page_number,visual_index')
+      .eq('document_id',document.id).eq('user_id',authenticatedUserId)
+      .order('page_number').order('visual_index').range(from,to));
+    const lookup=new Map((cached.data||[]).map(row=>[row.storage_path,row]));
+    const usableVisuals = clientVisuals.map(item=>{
+      const asset:ValidatedVisualAsset={...item,mime_type:normalizeMimeType(item.mime_type,item.storage_path)||'image/png',
+        width:item.width??null,height:item.height??null,bbox:item.bbox??null,caption:item.caption||'',
+        suggested_type:normalizeTutorVisualType(item.visual_type,'diagram'),bytes:new Uint8Array()};
+      const saved=lookup.get(item.storage_path);
+      const enrichment:VisualEnrichmentOutput=saved && saved.page_number===item.page_number && saved.visual_index===item.visual_index
+        ? {...saved,is_decorative:false}
+        : fallbackVisualMetadata({...asset,surrounding_text:asset.suggested_type==='scanned_page' ? rawPageTexts.get(item.page_number)||'' : ''});
+      return {asset,enrichment};
     });
-
-    const usableVisuals = enrichedAssets.filter(
-      (entry): entry is { asset: ValidatedVisualAsset; enrichment: VisualEnrichmentOutput } => Boolean(entry),
-    );
 
     const hasScannedPages = usableVisuals.some(
       (entry) =>
-        entry.enrichment.visual_type === 'scanned_page' ||
+        entry.asset.suggested_type === 'scanned_page' || entry.enrichment.visual_type === 'scanned_page' ||
         (rawPageTexts.get(entry.asset.page_number) || '').length < SCANNED_TEXT_THRESHOLD,
     );
 
@@ -448,16 +401,9 @@ Deno.serve(async (request) => {
       pages.map(({ page_number, content }) => ({ page_number, content })),
     );
 
-    const { error: deletePagesError } = await serviceClient
-      .from('ai_tutor_pdf_pages')
-      .delete()
-      .eq('document_id', document.id)
-      .eq('user_id', auth.user.id);
-    if (deletePagesError) throw new Error('Extracted PDF page index could not be cleared for re-indexing.');
-
     for (let offset = 0; offset < pages.length; offset += 50) {
       const batch = pages.slice(offset, offset + 50);
-      const { error: insertPagesError } = await serviceClient.from('ai_tutor_pdf_pages').insert(batch);
+      const { error: insertPagesError } = await serviceClient.from('ai_tutor_pdf_pages').upsert(batch,{onConflict:'document_id,page_number'});
       if (insertPagesError) throw new Error('Extracted PDF page text could not be saved.');
     }
 
@@ -466,16 +412,7 @@ Deno.serve(async (request) => {
     let embeddingStatus: 'ready' | 'partial' | 'none' | 'failed' = 'none';
     let embeddedChunkCount = 0;
 
-    const deleteChunksResult = await serviceClient
-      .from('ai_tutor_pdf_chunks')
-      .delete()
-      .eq('document_id', document.id)
-      .eq('user_id', auth.user.id);
-
-    if (!isMissingRagChunkSchemaError(deleteChunksResult.error)) {
-      if (deleteChunksResult.error) {
-        throw new Error('Previous PDF chunks could not be cleared before re-indexing.');
-      }
+    {
       if (structuredChunks.length > 0) {
         const embedded = await generateChunkEmbeddingsWithRetry(
           structuredChunks,
@@ -499,7 +436,7 @@ Deno.serve(async (request) => {
               embedding: vector ? '[' + vector.join(',') + ']' : null,
             };
           });
-          const { error: insertChunksError } = await serviceClient.from('ai_tutor_pdf_chunks').insert(rows);
+          const { error: insertChunksError } = await serviceClient.from('ai_tutor_pdf_chunks').upsert(rows,{onConflict:'document_id,chunk_index'});
           if (insertChunksError && !isMissingRagChunkSchemaError(insertChunksError)) {
             throw new Error('Structured PDF chunks could not be saved.');
           }
@@ -512,13 +449,7 @@ Deno.serve(async (request) => {
 
     // Store extracted visual metadata rows if the visuals table migration is present
     let persistedVisualCount = 0;
-    const deleteVisuals = await serviceClient
-      .from('ai_tutor_pdf_visuals')
-      .delete()
-      .eq('document_id', document.id)
-      .eq('user_id', auth.user.id);
-
-    if (!isMissingVisualSchemaError(deleteVisuals.error)) {
+    {
       if (usableVisuals.length > 0) {
         const visualRows = usableVisuals.map(({ asset, enrichment }) => ({
           document_id: document.id,
@@ -536,11 +467,12 @@ Deno.serve(async (request) => {
           caption: asset.caption,
           bbox: asset.bbox,
         }));
-        const { error: insertVisualsError } = await serviceClient.from('ai_tutor_pdf_visuals').insert(visualRows);
-        if (insertVisualsError && !isMissingVisualSchemaError(insertVisualsError)) {
-          throw new Error('Extracted PDF diagrams could not be saved.');
+        for(let i=0;i<visualRows.length;i+=50){
+          const batch=visualRows.slice(i,i+50);
+          const {error}=await serviceClient.from('ai_tutor_pdf_visuals').upsert(batch,{onConflict:'document_id,page_number,visual_index'});
+          if(error && !isMissingVisualSchemaError(error))throw new Error('Extracted PDF diagrams could not be saved.');
+          if(!error)persistedVisualCount+=batch.length;
         }
-        if (!insertVisualsError) persistedVisualCount = visualRows.length;
       }
     }
 

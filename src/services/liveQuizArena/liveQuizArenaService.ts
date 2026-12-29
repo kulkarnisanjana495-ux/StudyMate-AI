@@ -2406,26 +2406,11 @@ export async function getAdminStudentRequests(
   collegeId: string,
   status?: StudentRequestStatus
 ): Promise<LiveQuizStudentAcademicRequest[]> {
-  try {
     const result = await invokeArena<{ requests: LiveQuizStudentAcademicRequest[] }>(
       LIVE_QUIZ_ARENA_ACTIONS.adminListStudentRequests,
       { college_id: collegeId, ...(status ? { status } : {}) }
     );
     return result.requests;
-  } catch (_err) {
-    let query = supabase
-      .from('live_quiz_student_requests')
-      .select('*')
-      .eq('college_id', collegeId);
-    if (status) {
-      query = query.eq('status', status);
-    }
-    const { data, error } = await query.order('created_at', { ascending: false });
-    if (!error && data) {
-      return data as LiveQuizStudentAcademicRequest[];
-    }
-    return [];
-  }
 }
 
 export async function approveStudentAcademicRequest(
@@ -2451,156 +2436,11 @@ export async function setStudentCohortStatus(
   status: StudentCohortApprovalStatus,
   reason?: string
 ): Promise<{ success: boolean; status: StudentCohortApprovalStatus; request: LiveQuizStudentAcademicRequest }> {
-  // 1. Try canonical edge function invocation
-  try {
+
     return await invokeArena<{ success: boolean; status: StudentCohortApprovalStatus; request: LiveQuizStudentAcademicRequest }>(
       LIVE_QUIZ_ARENA_ACTIONS.adminSetStudentCohortStatus,
       { request_id: requestId, college_id: collegeId, status, reason }
     );
-  } catch (invokeError: unknown) {
-    const errorMsg = invokeError instanceof Error ? invokeError.message : String(invokeError);
-    const isUnknownAction =
-      errorMsg.includes('Unknown Live Quiz Arena action') ||
-      errorMsg.includes('admin_set_student_cohort_status') ||
-      errorMsg.includes('received_action');
-
-    // 2. If it was unknown action on remote edge function and status is approved/rejected, try legacy actions
-    if (isUnknownAction && status === 'approved') {
-      try {
-        const legacyRes = await invokeArena<{ approved: true; request: LiveQuizStudentAcademicRequest }>(
-          LIVE_QUIZ_ARENA_ACTIONS.adminApproveStudentRequest,
-          { request_id: requestId, college_id: collegeId }
-        );
-        if (legacyRes?.request) {
-          return {
-            success: true,
-            status: 'approved',
-            request: legacyRes.request,
-          };
-        }
-      } catch {
-        // Continue to RPC / database fallback
-      }
-    } else if (isUnknownAction && status === 'rejected') {
-      try {
-        const legacyRes = await invokeArena<{ rejected: true; request: LiveQuizStudentAcademicRequest }>(
-          LIVE_QUIZ_ARENA_ACTIONS.adminRejectStudentRequest,
-          { request_id: requestId, college_id: collegeId, rejection_reason: reason }
-        );
-        if (legacyRes?.request) {
-          return {
-            success: true,
-            status: 'rejected',
-            request: legacyRes.request,
-          };
-        }
-      } catch {
-        // Continue to RPC / database fallback
-      }
-    }
-
-    // 3. Try stored procedure RPC (set_student_cohort_approval_status)
-    const { data: sessionData } = await supabase.auth.getSession();
-    const currentUser = sessionData?.session?.user;
-    if (currentUser) {
-      try {
-        const { data: rpcData, error: rpcError } = await supabase.rpc('set_student_cohort_approval_status', {
-          p_request_id: requestId,
-          p_college_id: collegeId,
-          p_admin_id: currentUser.id,
-          p_target_status: status,
-          p_reason: reason || null,
-        });
-
-        if (!rpcError && rpcData) {
-          const updatedReq = Array.isArray(rpcData) ? rpcData[0] : rpcData;
-          return {
-            success: true,
-            status,
-            request: updatedReq as LiveQuizStudentAcademicRequest,
-          };
-        }
-      } catch {
-        // Fall through to direct table queries
-      }
-
-      // 4. Direct Supabase DB update fallback
-      try {
-        const { data: existingReq, error: reqErr } = await supabase
-          .from('live_quiz_student_requests')
-          .select('*')
-          .eq('id', requestId)
-          .eq('college_id', collegeId)
-          .single();
-
-        if (reqErr || !existingReq) {
-          throw new Error('Student academic request could not be found.');
-        }
-
-        const nowIso = new Date().toISOString();
-        const updatePayload: Record<string, unknown> = {
-          status,
-          rejection_reason: status === 'rejected' ? (reason || 'Rejected by college administrator.') : null,
-          reviewed_by: currentUser.id,
-          reviewed_at: nowIso,
-          updated_at: nowIso,
-        };
-
-        const { data: updatedReq, error: updateErr } = await supabase
-          .from('live_quiz_student_requests')
-          .update(updatePayload)
-          .eq('id', requestId)
-          .select('*')
-          .single();
-
-        if (updateErr) {
-          throw updateErr;
-        }
-
-        // Synchronize profiles table
-        try {
-          await supabase
-            .from('profiles')
-            .update({
-              academic_verified: status === 'approved',
-              updated_at: nowIso,
-            })
-            .eq('id', existingReq.user_id);
-        } catch {
-          // non-blocking
-        }
-
-        // Record audit trail
-        try {
-          await supabase.from('live_quiz_student_request_audit_logs').insert({
-            request_id: existingReq.id,
-            user_id: existingReq.user_id,
-            college_id: existingReq.college_id,
-            admin_id: currentUser.id,
-            previous_status: existingReq.status,
-            new_status: status,
-            reason: reason || null,
-            created_at: nowIso,
-          });
-        } catch {
-          // non-blocking
-        }
-
-        return {
-          success: true,
-          status,
-          request: updatedReq as LiveQuizStudentAcademicRequest,
-        };
-      } catch (dbErr: unknown) {
-        if (!isUnknownAction) {
-          throw invokeError;
-        }
-        throw dbErr;
-      }
-    }
-
-    throw invokeError;
-  }
 }
 
 export async function resetStudentRequestPending(
@@ -2616,28 +2456,11 @@ export async function getStudentRequestAuditLogs(
   requestId: string,
   collegeId: string
 ): Promise<{ audit_logs: LiveQuizStudentRequestAuditLog[] }> {
-  try {
+
     return await invokeArena<{ audit_logs: LiveQuizStudentRequestAuditLog[] }>(
       LIVE_QUIZ_ARENA_ACTIONS.adminListStudentRequestAuditLogs,
       { request_id: requestId, college_id: collegeId }
     );
-  } catch (_err) {
-    try {
-      const { data, error } = await supabase
-        .from('live_quiz_student_request_audit_logs')
-        .select('*')
-        .eq('request_id', requestId)
-        .eq('college_id', collegeId)
-        .order('created_at', { ascending: false });
-
-      if (!error && data) {
-        return { audit_logs: data as LiveQuizStudentRequestAuditLog[] };
-      }
-    } catch {
-      // Table or network error
-    }
-    return { audit_logs: [] };
-  }
 }
 
 

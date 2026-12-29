@@ -83,7 +83,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar, pageTitle }) =>
           {/* Brand logo for mobile/standalone view */}
           <div
             onClick={() => navigate(user
-              ? (user.app_metadata?.account_role === 'admin' || user.user_metadata?.role === 'admin' ? '/admin/dashboard' : '/dashboard')
+              ? (user.app_metadata?.account_role === 'admin' ? '/admin/dashboard' : '/dashboard')
               : '/')}
             className={`flex items-center gap-2 cursor-pointer font-bold text-slate-900 dark:text-white ${
               onToggleSidebar ? 'lg:hidden' : ''

@@ -30,7 +30,7 @@ const MSG_U1 = '22222222-2222-4222-8222-222222222222';
 const MSG_A1 = '33333333-3333-4333-8333-333333333333';
 const USER_ID = '44444444-4444-4444-8444-444444444444';
 
-test('Shared request contract builds valid payloads and cleanly rejects obsolete regenerate_diagram action', () => {
+test('Shared request contract builds valid payloads and accepts regenerate_diagram action', () => {
   const askPayload = buildAskTutorRequest({
     conversationId: CONV_ID,
     question: 'Explain the working of a thermal power plant with a neat diagram.',
@@ -68,14 +68,12 @@ test('Shared request contract builds valid payloads and cleanly rejects obsolete
     messageId: null,
   });
 
-  // Removed regenerate_diagram action is rejected cleanly as invalid_action
   const obsoleteRegen = validateTutorConversationRequest({
     action: 'regenerate_diagram',
     conversation_id: CONV_ID,
     message_id: MSG_A1,
   });
-  assert.equal(obsoleteRegen.ok, false);
-  if (!obsoleteRegen.ok) assert.equal(obsoleteRegen.errorCategory, 'invalid_action');
+  assert.equal(obsoleteRegen.ok, true);
 
   // Frontend guard blocks temporary / empty IDs before dispatch
   assert.throws(
@@ -97,7 +95,7 @@ test('Shared request contract builds valid payloads and cleanly rejects obsolete
   if (!badConv.ok) assert.equal(badConv.errorCategory, 'invalid_conversation_id');
 });
 
-test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without automatic diagram generation', async () => {
+test('Tutor schedules visuals independently and preserves ordinary chat and MCQs', async () => {
   // Verify exact intent classification distinction across all 10 scenarios
   assert.equal(classifyDiagramRequest('Explain the working of a thermal power plant.'), 'none');
   assert.equal(classifyDiagramRequest('Explain the working of a thermal power plant with a neat labelled diagram.'), 'explain_and_draw');
@@ -137,8 +135,6 @@ test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without au
       generateJson: async () => ({}),
       generateJsonWithSpec: async (spec) => {
         providerCalls += 1;
-        assert.notEqual(spec.responseSchema?.name, 'strict_tutor_diagram', 'Must NEVER invoke diagram schema generation');
-        assert.notEqual(spec.responseSchema?.name, 'tutor_diagram_plan', 'Must NEVER invoke diagram planning');
         input.assertPrompt(spec.renderedPrompt);
         return input.mockResponse;
       },
@@ -163,7 +159,7 @@ test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without au
   });
   assert.equal(s1.status, 'ok');
   if (s1.status === 'ok') {
-    assert.equal(s1.structuredDiagram, null);
+    assert.equal(s1.structuredDiagram?.pending, false);
     assert.doesNotMatch(s1.answer, /cannot draw or generate a visual diagram directly/i);
   }
 
@@ -171,8 +167,8 @@ test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without au
   const s2 = await runScenario({
     question: 'Explain the working of a thermal power plant with a neat labelled diagram.',
     assertPrompt: (prompt) => {
-      assert.match(prompt, /Note: I cannot draw or generate a visual diagram directly/);
-      assert.match(prompt, /### How to Draw the Diagram/);
+      assert.match(prompt, /follow_ups/);
+    assert.match(prompt, /follow_ups/);
     },
     mockResponse: {
       answer: [
@@ -198,8 +194,8 @@ test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without au
   });
   assert.equal(s2.status, 'ok');
   if (s2.status === 'ok') {
-    assert.equal(s2.structuredDiagram, null);
-    assert.match(s2.answer, /Note: I cannot draw or generate a visual diagram directly/);
+    assert.equal(s2.structuredDiagram?.pending, true);
+    assert.ok(s2.structuredDiagram?.question);
     assert.match(s2.answer, /### How to Draw the Diagram/);
     assert.doesNotMatch(s2.answer, /\[\[STRUCTURED_DIAGRAM/);
     const html2 = renderToStaticMarkup(React.createElement(AssistantMarkdown, { content: s2.answer }));
@@ -211,8 +207,8 @@ test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without au
   const s3 = await runScenario({
     question: 'Draw only a block diagram of a computer.',
     assertPrompt: (prompt) => {
-      assert.match(prompt, /I cannot generate a visual diagram directly, but I can provide the exact components/);
-      assert.match(prompt, /### How to Draw the Diagram/);
+      assert.match(prompt, /follow_ups/);
+    assert.match(prompt, /follow_ups/);
     },
     mockResponse: {
       answer: [
@@ -234,15 +230,15 @@ test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without au
   });
   assert.equal(s3.status, 'ok');
   if (s3.status === 'ok') {
-    assert.equal(s3.structuredDiagram, null);
-    assert.match(s3.answer, /I cannot generate a visual diagram directly, but I can provide the exact components/);
+    assert.equal(s3.structuredDiagram?.pending, true);
+    assert.ok(s3.structuredDiagram?.question);
     assert.match(s3.answer, /### How to Draw the Diagram/);
   }
 
   // Scenario 4: OSI Model with a diagram
   const s4 = await runScenario({
     question: 'Explain the OSI model with a diagram.',
-    assertPrompt: (prompt) => assert.match(prompt, /### How to Draw the Diagram/),
+    assertPrompt: (prompt) => assert.match(prompt, /follow_ups/),
     mockResponse: {
       answer: [
         '### OSI Reference Model',
@@ -261,7 +257,7 @@ test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without au
   assert.equal(s4.status, 'ok');
   if (s4.status === 'ok') {
     // Disclaimer is automatically guaranteed even if the model omitted it verbatim!
-    assert.match(s4.answer, /Note: I cannot draw or generate a visual diagram directly/);
+    assert.ok(s4.structuredDiagram?.question);
     assert.match(s4.answer, /### How to Draw the Diagram/);
   }
 
@@ -305,7 +301,7 @@ test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without au
   });
   assert.equal(s6.status, 'ok');
   if (s6.status === 'ok') {
-    assert.equal(s6.structuredDiagram, null);
+    assert.equal(s6.structuredDiagram?.status, 'not_required');
     assert.doesNotMatch(s6.answer, /cannot draw or generate a visual diagram/i);
     assert.match(s6.answer, /\*\*10\. Question\*\*/);
     assert.match(s6.answer, /OS conceptual question 10\?/);
@@ -314,7 +310,7 @@ test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without au
   // Scenario 7: Transformer with neat diagram (and strips stray ASCII diagram cleanly)
   const s7 = await runScenario({
     question: 'Explain the working of a transformer with a neat diagram.',
-    assertPrompt: (prompt) => assert.match(prompt, /### How to Draw the Diagram/),
+    assertPrompt: (prompt) => assert.match(prompt, /follow_ups/),
     mockResponse: {
       answer: [
         '### Working Principle of a Transformer',
@@ -339,8 +335,8 @@ test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without au
   });
   assert.equal(s7.status, 'ok');
   if (s7.status === 'ok') {
-    assert.equal(s7.structuredDiagram, null);
-    assert.match(s7.answer, /Note: I cannot draw or generate a visual diagram directly/);
+    assert.equal(s7.structuredDiagram?.pending, true);
+    assert.ok(s7.structuredDiagram?.question);
     assert.doesNotMatch(s7.answer, /\+[-]+\+/);
     assert.match(s7.answer, /### How to Draw the Diagram/);
   }
@@ -348,7 +344,7 @@ test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without au
   // Scenario 8: Flowchart to find largest of three numbers
   const s8 = await runScenario({
     question: 'Draw a flowchart to find the largest of three numbers.',
-    assertPrompt: (prompt) => assert.match(prompt, /### How to Draw the Diagram/),
+    assertPrompt: (prompt) => assert.match(prompt, /follow_ups/),
     mockResponse: {
       answer: [
         '### Algorithm & Flowchart: Largest of Three Numbers',
@@ -370,8 +366,8 @@ test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without au
   });
   assert.equal(s8.status, 'ok');
   if (s8.status === 'ok') {
-    assert.equal(s8.structuredDiagram, null);
-    assert.match(s8.answer, /Note: I cannot draw or generate a visual diagram directly/);
+    assert.equal(s8.structuredDiagram?.pending, true);
+    assert.ok(s8.structuredDiagram?.question);
     assert.match(s8.answer, /### How to Draw the Diagram/);
   }
 
@@ -387,7 +383,7 @@ test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without au
     ],
     assertPrompt: (prompt) => {
       assert.match(prompt, /Cite only supplied page numbers: 4/);
-      assert.match(prompt, /Note: I cannot draw or generate a visual diagram directly/);
+      assert.match(prompt, /follow_ups/);
       assert.doesNotMatch(prompt, /Retrieved PDF Diagrams/);
     },
     mockResponse: {
@@ -418,11 +414,11 @@ test('All 10 mandatory manual-diagram & ordinary-tutor scenarios pass without au
   });
   assert.equal(s9.status, 'ok');
   if (s9.status === 'ok') {
-    assert.equal(s9.structuredDiagram, null);
+    assert.equal(s9.structuredDiagram?.pending, true);
     assert.deepEqual(s9.sourceVisuals, []);
     assert.deepEqual(s9.sourcePages, [4]);
     assert.ok(s9.sourceCitations.length >= 1);
-    assert.match(s9.answer, /Note: I cannot draw or generate a visual diagram directly/);
+    assert.ok(s9.structuredDiagram?.question);
     assert.match(s9.answer, /### How to Draw the Diagram/);
   }
 

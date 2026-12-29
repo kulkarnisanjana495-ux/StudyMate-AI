@@ -24,7 +24,7 @@ import {
   isRecord,
 } from '../_shared/liveQuizArenaContract.ts';
 
-type AdminClient = ReturnType<typeof createClient>;
+type AdminClient = ReturnType<typeof serviceClient>;
 type AdminAccount = {
   user_id: string;
   email: string;
@@ -50,7 +50,7 @@ class RequestError extends Error {
   }
 }
 
-function serviceClient(): AdminClient {
+function serviceClient() {
   const url = Deno.env.get('SUPABASE_URL');
   const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   if (!url || !key) throw new RequestError(500, 'Admin authentication service is not configured.');
@@ -269,10 +269,10 @@ async function requireAccount(request: Request, admin: AdminClient) {
   return { user, account };
 }
 
-async function completeRegistration(request: Request, admin: AdminClient) {
+async function completeRegistration(request: Request, admin: AdminClient, signupToken?: unknown) {
   const user = await verifiedUser(request, admin);
   let account = await loadAccount(admin, user.id);
-  const token = typeof user.user_metadata?.admin_registration_token === 'string'
+  const token = typeof signupToken === 'string' && signupToken ? signupToken : typeof user.user_metadata?.admin_registration_token === 'string'
     ? user.user_metadata.admin_registration_token : '';
   const hasValidSignupIntent = /^[0-9a-f]{64}$/i.test(token);
   if (!canCompleteAdminRegistration({
@@ -291,7 +291,7 @@ async function completeRegistration(request: Request, admin: AdminClient) {
     }
     account = data as AdminAccount;
   }
-  if (user.app_metadata?.account_role !== 'admin' || user.user_metadata?.role !== 'admin') {
+  if (user.app_metadata?.account_role !== 'admin' || Boolean(user.user_metadata?.admin_registration_token)) {
     const { error } = await admin.auth.admin.updateUserById(user.id, {
       app_metadata: { ...user.app_metadata, account_role: 'admin', admin_portal_access: true },
       user_metadata: { ...user.user_metadata, role: 'admin', admin_registration_token: null },
@@ -310,9 +310,6 @@ async function completeRegistration(request: Request, admin: AdminClient) {
 async function secretOptions(request: Request, admin: AdminClient, departmentInput?: unknown) {
   const { account } = await requireAccount(request, admin);
   const credentials = await loadSecretCredentials(admin, account.user_id);
-  if (account.registration_source === 'legacy_membership' && credentials.length === 0) {
-    throw new RequestError(403, 'Legacy Admin accounts must use their existing college membership secret setup.');
-  }
   if (credentials.length) {
     return {
       options: [], already_configured: true, college_id: account.college_id || '',
@@ -348,6 +345,13 @@ async function accountStatus(request: Request, admin: AdminClient) {
   };
 }
 
+async function storeSecret(admin: AdminClient, account: AdminAccount, hash: string, salt: string, first: boolean) {
+  const { error } = await admin.rpc('store_admin_account_secret', {
+    p_user: account.user_id, p_hash: hash, p_salt: salt, p_first: first, p_expected: account.secret_selected_at,
+  });
+  if (error) throw new RequestError(409, 'Secret update failed. Check your account status and sign in again.');
+}
+
 async function changeSecret(request: Request, admin: AdminClient, input: unknown) {
   if (!isRecord(input)) throw new RequestError(400, 'Secret key details are required.');
   const { user, account } = await requireAccount(request, admin);
@@ -366,42 +370,28 @@ async function changeSecret(request: Request, admin: AdminClient, input: unknown
 
   const currentSecret = typeof input.current_secret_code === 'string' ? input.current_secret_code.trim() : '';
   const creds = await loadSecretCredentials(admin, user.id);
-  if (currentSecret && creds.length > 0) {
-    let matched = false;
-    for (const cred of creds) {
-      const candidates = await generateCandidateHashesForCredential(currentSecret, cred.secret_salt, account);
-      if (candidates.includes(cred.secret_hash)) {
-        matched = true;
-        break;
-      }
-    }
-    if (!matched) {
-      await recordAdminSecretAttempt(admin, user.id, account.admin_id, false);
-      throw new RequestError(401, 'Current secret code is incorrect.');
-    }
+  const sessionId = await verifiedSessionIdForUser(request, admin, user.id);
+  const {data: valid, error: proofError} = await admin.rpc('has_valid_admin_secret_session_proof', {
+    p_user_id: user.id, p_session_id: sessionId,
+  });
+  if (!isValidAdminProofCheckResult(valid, proofError)) throw new RequestError(403,'Verify your administrator secret first.');
+  if (currentSecret) {
+    const hashes = await Promise.all(creds.map(cred => generateCandidateHashesForCredential(currentSecret,cred)));
+    const matched = findMatchingAdminCredential(hashes.flat(),creds);
+    const attempt = await recordAdminSecretAttempt(admin,user.id,matched);
+    if (attempt.isLocked) throw new RequestError(423,'Administrator account temporarily locked.');
+    if (!attempt.credentialValid) throw new RequestError(401,'Current secret code is incorrect.');
+  } else {
+    if (!user.email || typeof input.password !== 'string' || !input.password) throw new RequestError(400,'Enter your current password.');
+    const check = createClient(Deno.env.get('SUPABASE_URL')!,Deno.env.get('SUPABASE_ANON_KEY')!,{auth:{persistSession:false,autoRefreshToken:false}});
+    const {data,error} = await check.auth.signInWithPassword({email:user.email,password:input.password});
+    if (error || data.user?.id!==user.id) throw new RequestError(401,'Invalid password.');
+    await check.auth.signOut({scope:'local'});
   }
 
   const salt = await generateAdminSalt();
-  const candidates = await generateCandidateHashesForCredential(newSecret, salt, account);
   const secretHash = await hashAdminCode(normalizeAdminSecretCode(newSecret), salt);
-
-  await admin
-    .from('admin_account_secret_credentials')
-    .update({ revoked_at: new Date().toISOString() })
-    .eq('user_id', user.id)
-    .is('revoked_at', null);
-
-  const { error: changeCredError } = await admin
-    .from('admin_account_secret_credentials')
-    .insert({
-      user_id: user.id,
-      source: 'account',
-      source_college_id: null,
-      secret_code_hash: secretHash,
-      secret_code_salt: salt,
-    });
-  if (changeCredError) throw new RequestError(500, 'Secret key could not be updated.');
-
+  await storeSecret(admin, account, secretHash, salt, false);
   return {
     success: true as const,
     message: 'Administrator secret key updated.',
@@ -411,9 +401,6 @@ async function changeSecret(request: Request, admin: AdminClient, input: unknown
 async function selectSecret(request: Request, admin: AdminClient, input: unknown) {
   if (!isRecord(input)) throw new RequestError(400, 'Secret selection details are required.');
   const { account } = await requireAccount(request, admin);
-  if (account.registration_source !== 'admin_signup') {
-    throw new RequestError(403, 'Legacy Admin accounts must use their existing college membership secret setup.');
-  }
   const selectedSecret = typeof input.selected_secret === 'string' ? input.selected_secret.trim() : '';
   const isCustom = input.is_custom === true;
   if (!selectedSecret) throw new RequestError(400, 'A secret key must be selected.');
@@ -437,18 +424,7 @@ async function selectSecret(request: Request, admin: AdminClient, input: unknown
 
   const salt = await generateAdminSalt();
   const secretHash = await hashAdminCode(normalizeAdminSecretCode(selectedSecret), salt);
-  const { error } = await admin.from('admin_account_secret_credentials').insert({
-    user_id: account.user_id, source: 'account', source_college_id: null,
-    secret_code_hash: secretHash, secret_code_salt: salt,
-  });
-  if (error) {
-    if (error.code === '23505') throw new RequestError(409, 'An administrator secret key is already configured.');
-    throw new RequestError(500, 'The administrator secret key could not be saved.');
-  }
-  const { error: accountError } = await admin.from('admin_accounts').update({
-    secret_selected_at: new Date().toISOString(), failed_attempts: 0, locked_until: null, updated_at: new Date().toISOString(),
-  }).eq('user_id', account.user_id);
-  if (accountError) throw new RequestError(500, 'The administrator secret key was saved but account state could not be updated.');
+  await storeSecret(admin, account, secretHash, salt, true);
   const { data: authData } = await admin.auth.admin.getUserById(account.user_id);
   if (authData.user) {
     await admin.auth.admin.updateUserById(account.user_id, {
@@ -514,7 +490,7 @@ async function adminSecretRecoveryContext(request: Request, admin: AdminClient) 
   if (!token) throw new RequestError(401, 'A valid Supabase email recovery session is required.');
   const { data: claimsData, error: claimsError } = await admin.auth.getClaims(token);
   const userId = typeof claimsData?.claims?.sub === 'string' ? claimsData.claims.sub : '';
-  if (claimsError || !userId) throw new RequestError(401, 'Your Supabase recovery session is invalid. Request a new link.');
+  if (claimsError || !claimsData || !userId) throw new RequestError(401, 'Your Supabase recovery session is invalid. Request a new link.');
   const { data: userData, error: userError } = await admin.auth.admin.getUserById(userId);
   if (userError || !userData.user || !userData.user.email_confirmed_at) {
     throw new RequestError(401, 'The administrator email recovery account could not be verified.');
@@ -586,6 +562,7 @@ async function recoverSecretWithCode(request: Request, admin: AdminClient, input
     account = acctRow as AdminAccount;
     user = { id: account.user_id, email: account.email };
   }
+  if (account.locked_until && Date.parse(account.locked_until)>Date.now()) throw new RequestError(423,'Administrator account temporarily locked.');
   const rawCode = typeof input.recovery_code === 'string' ? input.recovery_code : '';
   const newSecret = typeof input.new_secret === 'string' ? input.new_secret : '';
   const confirmSecret = typeof input.confirm_secret === 'string' ? input.confirm_secret : '';
@@ -635,35 +612,7 @@ async function recoverSecretWithCode(request: Request, admin: AdminClient, input
   const salt = await generateAdminSalt();
   const secretHash = await hashAdminCode(normalizeAdminSecretCode(newSecret), salt);
 
-  await admin
-    .from('admin_account_secret_credentials')
-    .update({ revoked_at: new Date().toISOString() })
-    .eq('user_id', user.id)
-    .is('revoked_at', null);
-
-  const { error: insertCredError } = await admin
-    .from('admin_account_secret_credentials')
-    .insert({
-      user_id: user.id,
-      source: 'account',
-      source_college_id: null,
-      secret_code_hash: secretHash,
-      secret_code_salt: salt,
-    });
-  if (insertCredError) {
-    throw new RequestError(500, 'The new secret key could not be saved.');
-  }
-
-  await admin
-    .from('admin_accounts')
-    .update({
-      secret_selected_at: new Date().toISOString(),
-      failed_attempts: 0,
-      locked_until: null,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('user_id', account.user_id);
-
+  await storeSecret(admin, account, secretHash, salt, false);
   return {
     success: true as const,
     remaining_codes: remainingCount,
@@ -698,6 +647,13 @@ async function generateRecoveryCodesForCurrentAdmin(request: Request, admin: Adm
 async function recoverSecretWithPassword(request: Request, admin: AdminClient, input: unknown) {
   if (!isRecord(input)) throw new RequestError(400, 'Reset details are required.');
   const { user, account } = await requireAccount(request, admin);
+  const token = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i,'').trim();
+  const {data: claims} = await admin.auth.getClaims(token);
+  if (!claims || claims.claims.sub!==user.id || !Array.isArray(claims.claims.amr) ||
+      !claims.claims.amr.some(entry => typeof entry !== 'string' && entry.method==='password' && entry.timestamp > Date.now()/1000-300)) {
+    throw new RequestError(403,'Sign in again with your account password to reset your secret.');
+  }
+  if (account.locked_until && Date.parse(account.locked_until)>Date.now()) throw new RequestError(423,'Administrator account temporarily locked.');
   const newSecret = typeof input.new_secret === 'string' ? input.new_secret : '';
   const confirmSecret = typeof input.confirm_secret === 'string' ? input.confirm_secret : '';
 
@@ -711,36 +667,7 @@ async function recoverSecretWithPassword(request: Request, admin: AdminClient, i
 
   const salt = await generateAdminSalt();
   const secretHash = await hashAdminCode(normalizeAdminSecretCode(newSecret), salt);
-
-  await admin
-    .from('admin_account_secret_credentials')
-    .update({ revoked_at: new Date().toISOString() })
-    .eq('user_id', user.id)
-    .is('revoked_at', null);
-
-  const { error: insertCredError } = await admin
-    .from('admin_account_secret_credentials')
-    .insert({
-      user_id: user.id,
-      source: 'account',
-      source_college_id: null,
-      secret_code_hash: secretHash,
-      secret_code_salt: salt,
-    });
-  if (insertCredError) {
-    throw new RequestError(500, 'The new secret key could not be saved.');
-  }
-
-  await admin
-    .from('admin_accounts')
-    .update({
-      secret_selected_at: new Date().toISOString(),
-      failed_attempts: 0,
-      locked_until: null,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('user_id', account.user_id);
-
+  await storeSecret(admin, account, secretHash, salt, false);
   const recoveryCodes = await replaceRecoveryCodesForUser(admin, account.user_id);
   return {
     success: true as const,
@@ -759,7 +686,7 @@ Deno.serve(async (request) => {
     if (!authorization && !isPublicCodeRecovery) throw new RequestError(401, 'Sign in to use administrator authentication.');
     if (!isRecord(body) || typeof body.action !== 'string') throw new RequestError(400, 'An admin-auth action is required.');
     if (body.action === 'begin_registration') return response(request, await beginRegistration(admin, body));
-    if (body.action === 'complete_registration') return response(request, await completeRegistration(request, admin));
+    if (body.action === 'complete_registration') return response(request, await completeRegistration(request, admin, body.registration_token));
     if (body.action === 'verify_session') {
       const { user } = await requireAccount(request, admin);
       const sessionId = await verifiedSessionIdForUser(request, admin, user.id);

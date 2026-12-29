@@ -50,6 +50,6 @@ test('AITutorPage renders initial prompt composer with Voice Mode mic control an
 
   assert.match(html, /What would you like to learn\?/);
   assert.match(html, /Optional PDF attachment/);
-  assert.match(html, /placeholder="Ask a study question or enter a topic"/);
+  assert.match(html, /placeholder="Ask a study question, say hello, or enter a topic"/);
   assert.match(html, /aria-label="Voice input not supported in this browser"/);
 });

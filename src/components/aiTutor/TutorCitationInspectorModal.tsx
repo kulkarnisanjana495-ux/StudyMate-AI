@@ -1,3 +1,4 @@
+import {openTutorPdf,paintTutorPage} from '../../services/aiTutor/pdfVisualExtractor';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpenCheck, CheckCircle2, ExternalLink, FileText, Loader2, ZoomIn, ZoomOut } from 'lucide-react';
 import { Modal } from '../ui/Modal';
@@ -125,19 +126,9 @@ export const TutorCitationInspectorModal: React.FC<TutorCitationInspectorModalPr
 
     void (async () => {
       try {
-        const [pdfjsLib, workerModule] = await Promise.all([
-          import('pdfjs-dist'),
-          import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
-        ]);
-        if (workerModule?.default) {
-          pdfjsLib.GlobalWorkerOptions.workerSrc = workerModule.default;
-        }
-        const doc = await pdfjsLib.getDocument({
-          url: pdfUrl,
-          useSystemFonts: true,
-          isEvalSupported: false,
-        }).promise;
+        const doc=await openTutorPdf(pdfUrl);
         pdfProxy = doc;
+        if(cancelled){await doc.destroy();return;}
         if (cancelled) return;
 
         if (activePage < 1 || activePage > doc.numPages) {
@@ -153,19 +144,7 @@ export const TutorCitationInspectorModal: React.FC<TutorCitationInspectorModalPr
           setPdfRenderStatus('unavailable');
           return;
         }
-        const viewport = page.getViewport({ scale: zoom });
-        const context = canvas.getContext('2d', { alpha: false });
-        if (!context) {
-          setPdfRenderStatus('unavailable');
-          return;
-        }
-
-        canvas.width = Math.max(1, Math.round(viewport.width));
-        canvas.height = Math.max(1, Math.round(viewport.height));
-        context.fillStyle = '#ffffff';
-        context.fillRect(0, 0, canvas.width, canvas.height);
-
-        await page.render({ canvasContext: context, viewport }).promise;
+        await paintTutorPage(page,canvas,zoom);
         if (!cancelled) {
           setPdfRenderStatus('ready');
         }

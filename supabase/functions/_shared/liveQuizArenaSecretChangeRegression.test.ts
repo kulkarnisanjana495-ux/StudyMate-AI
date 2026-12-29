@@ -1,3 +1,4 @@
+import { readFileSync as readAdminHandler } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -538,7 +539,10 @@ test('Scenario 18: Auth metadata inspection -> No hash, salt or plaintext', () =
 test('Scenario 19: Admin login, profile editing, and secret verification remain operational', () => {
   assert.equal(LIVE_QUIZ_ARENA_ACTIONS.adminChangeSecret, 'admin_change_secret');
   assert.equal(LIVE_QUIZ_ARENA_ACTIONS.adminUpdateProfile, 'admin_update_profile');
-  assert.equal(LIVE_QUIZ_ARENA_ACTIONS.adminVerifySecret, 'admin_verify_secret');
+  assert.equal('adminVerifySecret' in LIVE_QUIZ_ARENA_ACTIONS, false);
+  const auth = readAdminHandler(new URL('../admin-auth/index.ts',import.meta.url),'utf8');
+  assert.ok(auth.includes("admin.rpc('verify_admin_account_secret_attempt'"));
+  assert.ok(auth.includes("admin.rpc('has_valid_admin_secret_session_proof'"));
   assert.equal(LIVE_QUIZ_ARENA_ACTIONS.hostQuiz, 'host_quiz');
   assert.equal(LIVE_QUIZ_ARENA_ACTIONS.startQuiz, 'start_quiz');
 

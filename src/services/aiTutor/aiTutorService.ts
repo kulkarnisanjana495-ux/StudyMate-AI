@@ -75,6 +75,7 @@ export interface TutorConversation {
 }
 
 export interface TutorMessage {
+  structured_diagram?: import('../../components/aiTutor/TutorFigure').State;
   id: string;
   conversation_id: string;
   user_id: string;
@@ -92,7 +93,10 @@ export interface TutorMessage {
 }
 
 function hydrateTutorMessage(raw: TutorMessage): TutorMessage {
-  return raw;
+  const saved = raw.structured_diagram;
+  if (!saved) return raw;
+  return {...raw, source_citations:raw.source_citations ?? saved.citations,
+    verification_summary:raw.verification_summary ?? saved.verification};
 }
 
 export class TutorPersistencePendingError extends Error {
@@ -306,27 +310,17 @@ export async function processTutorPdf(
   }> = [];
 
   if (options?.userId && (options.file || options.storagePath)) {
-    let extracted: PdfVisualExtractionResult = { pageCount: 0, scannedPages: 0, visuals: [] };
-    if (options.file) {
-      extracted = await extractPdfVisualAssets(options.file, options.onProgress);
-    } else if (options.storagePath) {
-      options.onProgress?.('Scanning uploaded PDF for diagrams...');
-      const { data: downloadedPdf } = await supabase.storage
-        .from('ai-tutor-pdfs')
-        .download(options.storagePath);
-      if (downloadedPdf) {
-        const buffer = await downloadedPdf.arrayBuffer();
-        extracted = await extractPdfVisualAssetsFromBuffer(buffer, options.onProgress);
-      }
-    }
-    if (extracted.visuals.length > 0) {
-      options.onProgress?.(`Uploading ${extracted.visuals.length} extracted PDF diagram(s)...`);
-      for (const visual of extracted.visuals) {
+    let allowVision=true;
+    const uploadBatch = async (items: PdfVisualExtractionResult['visuals'])=>{
+      const offset=uploadedVisuals.length;
+      options.onProgress?.(`Uploading ${items.length} extracted PDF diagram(s)...`);
+      for (const visual of items) {
         const storagePath = `${options.userId}/visuals/${documentId}/page-${visual.page_number}-fig-${visual.visual_index}.png`;
         const { error: uploadVisualError } = await supabase.storage
           .from('ai-tutor-pdfs')
           .upload(storagePath, visual.blob, { contentType: 'image/png', upsert: true });
 
+        if(uploadVisualError) options.onProgress?.('Unable to upload figure on page '+visual.page_number);
         if (!uploadVisualError) {
           uploadedVisuals.push({
             page_number: visual.page_number,
@@ -340,6 +334,27 @@ export async function processTutorPdf(
             bbox: visual.bbox,
           });
         }
+      }
+      const stored=uploadedVisuals.slice(offset).filter(item=>item.visual_type==='scanned_page' || !item.caption || item.caption.length<24);
+      for(let i=0;allowVision && i<stored.length;i+=6) {
+        const {data,error}=await supabase.functions.invoke('ai-tutor-process-pdf',{
+          body:{document_id:documentId,visual_batch:true,visuals:stored.slice(i,i+6)}
+        });
+        allowVision=!error && data?.vision_available===true;
+        if(!allowVision) options.onProgress?.('Continuing with PDF captions and text. Vision analysis is unavailable.');
+      }
+    };
+
+    if (options.file) {
+      await extractPdfVisualAssets(options.file, options.onProgress, uploadBatch);
+    } else if (options.storagePath) {
+      options.onProgress?.('Scanning uploaded PDF for diagrams...');
+      const { data: downloadedPdf } = await supabase.storage
+        .from('ai-tutor-pdfs')
+        .download(options.storagePath);
+      if (downloadedPdf) {
+        const buffer = await downloadedPdf.arrayBuffer();
+        await extractPdfVisualAssetsFromBuffer(buffer, options.onProgress, uploadBatch);
       }
     }
   }
@@ -410,16 +425,20 @@ export async function ensureTutorDocumentVisualsIndexed(
 
 const signedVisualUrlCache = new Map<string, { url: string; expiresAt: number }>();
 
-export async function resolveTutorVisualUrls(storagePaths: string[]): Promise<Record<string, string>> {
+export async function resolveTutorVisualUrls(storagePaths: string[], refresh=false): Promise<Record<string, string>> {
   const uniquePaths = [...new Set(storagePaths.filter(Boolean))];
   if (!uniquePaths.length) return {};
 
+  const {data:{session}}=await supabase.auth.getSession();
+  if(!session)return {};
+  const scoped=(path:string)=>session.user.id+'|'+path;
   const resolved: Record<string, string> = {};
   const missing: string[] = [];
   const now = Date.now();
 
   for (const path of uniquePaths) {
-    const cached = signedVisualUrlCache.get(path);
+    if(refresh)signedVisualUrlCache.delete(scoped(path));
+    const cached = signedVisualUrlCache.get(scoped(path));
     if (cached && cached.expiresAt > now + 60_000) {
       resolved[path] = cached.url;
     } else {
@@ -433,7 +452,7 @@ export async function resolveTutorVisualUrls(storagePaths: string[]): Promise<Re
       for (const entry of data) {
         if (entry?.path && entry?.signedUrl) {
           resolved[entry.path] = entry.signedUrl;
-          signedVisualUrlCache.set(entry.path, {
+          signedVisualUrlCache.set(scoped(entry.path), {
             url: entry.signedUrl,
             expiresAt: now + 3500_000,
           });
@@ -445,7 +464,7 @@ export async function resolveTutorVisualUrls(storagePaths: string[]): Promise<Re
           const { data: singleData } = await supabase.storage.from('ai-tutor-pdfs').createSignedUrl(path, 3600);
           if (singleData?.signedUrl) {
             resolved[path] = singleData.signedUrl;
-            signedVisualUrlCache.set(path, {
+            signedVisualUrlCache.set(scoped(path), {
               url: singleData.signedUrl,
               expiresAt: now + 3500_000,
             });

@@ -221,6 +221,7 @@ export const LiveQuizArenaAdminLayout: React.FC = () => {
           </Link>
           <div className="flex items-center gap-2 sm:gap-3">
             {themeToggleButton}
+            <span className="text-xs">{user?.email_confirmed_at ? 'Email Verified' : 'Email Not Verified'}</span>
             <AdminProfileMenu
               fullName={
                 adminFullName ||

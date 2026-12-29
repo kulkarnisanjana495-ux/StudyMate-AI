@@ -11,6 +11,7 @@ export interface VisualEnrichmentInput {
 }
 
 export interface VisualEnrichmentOutput {
+  analyzed?: boolean;
   visual_type: TutorVisualType;
   title: string;
   description: string;
@@ -163,6 +164,7 @@ export async function analyzeVisualWithGemini(
         },
       );
 
+      if (response.status === 429 || response.status === 413) break;
       if (!response.ok) continue;
       const payload = await response.json();
       const rawText = (payload as {
@@ -189,6 +191,7 @@ export async function analyzeVisualWithGemini(
         : fallback.ocr_text;
 
       return {
+        analyzed: true,
         visual_type: visualType,
         title,
         description,

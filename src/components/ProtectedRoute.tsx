@@ -81,7 +81,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   // Actively reject mismatched account roles
   const isRegisteredAdmin = user.app_metadata?.account_role === 'admin' && adminAccessForUser === 'allowed';
 
-  if (portal === 'student' && isRegisteredAdmin) {
+  if (portal === 'student' && user.app_metadata?.account_role === 'admin') {
     // Administrator account attempting to access student protected routes
     if (location.pathname === '/profile' || location.pathname === '/complete-profile') {
       return <Navigate to="/live-quiz-arena/admin/profile" replace />;
@@ -94,10 +94,8 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
     return <Navigate to="/dashboard" replace />;
   }
 
-  // If user signed up via email/password and Supabase has not yet confirmed their email:
-  // Note: OAuth providers (Google, GitHub) always have email_confirmed_at set by Supabase
   const isEmailUnconfirmed =
-    user.app_metadata?.provider === 'email' && !user.email_confirmed_at;
+    !user.email_confirmed_at;
 
   if (isEmailUnconfirmed) {
     const verifyPath = portal === 'admin'

@@ -56,8 +56,7 @@ export const LandingPage: React.FC = () => {
 
     // 2. Administrator account -> route to admin portal
     const isAdmin =
-      user.user_metadata?.role === 'admin' ||
-      Boolean(user.user_metadata?.admin_id);
+      user.app_metadata?.account_role === 'admin';
     if (isAdmin) {
       navigate('/live-quiz-arena/admin');
       return;

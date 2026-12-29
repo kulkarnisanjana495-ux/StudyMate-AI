@@ -89,7 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         // Retry profile fetch after 1.5s in case DB trigger is asynchronous
         setTimeout(async () => {
-          if (currentUser?.id && currentUser.user_metadata?.role !== 'admin') {
+          if (currentUser?.id && currentUser.app_metadata?.account_role !== 'admin') {
             const recheck = await fetchProfile(currentUser.id);
             if (recheck) setProfile(recheck);
           }

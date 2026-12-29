@@ -17,6 +17,7 @@ export interface TutorVisualBoundingBox {
 }
 
 export interface TutorMessageVisual {
+  bbox?: TutorVisualBoundingBox | null;
   id: string;
   document_id: string;
   page_number: number;
@@ -124,56 +125,49 @@ export const DIAGRAM_REQUEST_DISCLAIMER =
 export const DIAGRAM_ONLY_DISCLAIMER =
   'I cannot generate a visual diagram directly, but I can provide the exact components, labels, connections, and step-by-step drawing instructions so you can reproduce it.';
 
-const CONCEPTUAL_DIAGRAM_META_QUESTION_REGEX =
-  /^\s*(?:(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:what\s+(?:is|are)|define|meaning\s+of|difference\s+between|distinguish\s+between|compare|contrast|types\s+of|advantages\s+(?:and\s+disadvantages\s+)?of|disadvantages\s+of|merits\s+of|demerits\s+of|symbols\s+(?:used\s+)?in|importance\s+of|uses\s+of)\s+(?:an?\s+|the\s+)?(?:flowchart|flow\s*chart|block\s+diagram|circuit\s+diagram|er\s+diagram|entity[- ]relationship\s+diagram|uml\s+diagram|class\s+diagram|sequence\s+diagram|state\s+diagram|architecture\s+diagram|schematic|diagram|graph|bar\s+chart|pie\s+chart)s?)\b/i;
-
 const DIAGRAM_ONLY_REQUEST_REGEX =
   /\b(?:draw\s+only|sketch\s+only|give(?:\s+me)?\s+only|provide\s+only|need\s+only|only\s+(?:give|draw|show|need|provide|a|the))\s+(?:a\s+|an\s+|the\s+)?(?:neat\s+)?(?:labelled\s+|labeled\s+)?(?:diagram|flowchart|flow\s*chart|block\s+diagram|circuit\s+(?:diagram|layout)|schematic(?:\s+diagram)?|er\s+diagram|uml\s+diagram|architecture\s+diagram|diagrammatic\s+representation)\b|\b(?:diagram|flowchart|block\s+diagram)\s+only\b/i;
 
+export function normalizeVisualQuestion(question: string) {
+  return question.normalize('NFKC').toLowerCase().replace(/\s+/gu,' ').trim();
+}
+
+export function excludesVisuals(question: string) {
+  return /\b(?:text[- ]only|only text|(?:without|no|omit|exclude|skip|avoid|do not|don't|don\u2019t)\s+(?:(?:a|an|any|the|using|include|draw|generate|show|labelled|labeled|visual|block|circuit)\s+)*(?:diagrams?|figures?|images?|sketch(?:es)?|illustrations?|visuals?|flowcharts?|drawings?|graphs?))\b/.test(normalizeVisualQuestion(question));
+}
+
 export function classifyDiagramRequest(question: string): DiagramRequestMode {
-  const normalized = question.toLowerCase().replace(/\s+/g, ' ').trim();
-  if (!normalized) return 'none';
+  const normalized = normalizeVisualQuestion(question);
+  if (!normalized || excludesVisuals(normalized) || /\b(?:do not|don't|never|avoid) (?:render|depict|visualize|visualise|map)\b/.test(normalized)) return 'none';
 
-  // Conceptual questions about what a diagram/flowchart IS (or MCQs about them) are NOT drawing requests
-  if (
-    CONCEPTUAL_DIAGRAM_META_QUESTION_REGEX.test(normalized) ||
-    /\bexplain\s+what\s+(?:a|an)\s+(?:diagram|flowchart|flow\s*chart|block\s+diagram|circuit\s+diagram|er\s+diagram)\s+is\b/i.test(
-      normalized,
-    )
-  ) {
-    return 'none';
-  }
-  if (/^\s*(?:generate|create|give|make|write)\s+\d*\s*(?:mcqs?|multiple[\s-]?choice|quiz)\b/i.test(normalized)) {
-    return 'none';
-  }
+  if (/^(?:generate|create|give|make|write)\s+\d*\s*(?:mcqs?|multiple[\s-]?choice|quiz)\b/.test(normalized)) return 'none';
+  if (/\b(?:do not|don't|don\u2019t|never|avoid|without) (?:please )?(?:draw|sketch|plot|illustrate|drawing|sketching|plotting)\b/.test(normalized)) return 'none';
+  if (/\b(?:do not|don't|never|avoid|without) (?:show|showing|represent|representing|give|giving)\b/.test(normalized)) return 'none';
+  if (DIAGRAM_ONLY_REQUEST_REGEX.test(normalized)) return 'draw_only';
 
-  // Explicit request asking ONLY for the diagram/flowchart/block diagram
-  if (DIAGRAM_ONLY_REQUEST_REGEX.test(normalized)) {
-    return 'draw_only';
-  }
-
-  if (
-    extractRequestedPageNumbers(question).length > 0 &&
-    /\b(diagram|figure|fig|chart|graph|draw|sketch|circuit|flowchart|schematic|image|visual)\b/.test(normalized)
-  ) {
+  // Require an instruction or a standalone visual request. References to existing
+  // figures, page numbers and subject names alone do not authorize generation.
+  const instruction = /(?:^|[,.!?;:] |(?:please|kindly|also|and|then|now|you|want you to|marks?|marks?:) )(?:draw(?! (?:a |the )?(?:conclusions?|inferences?|comparisons?|parallels?)\b)|sketch|plot|illustrate|visualize|visualise)\b/;
+  const visual = String.raw`(?:(?:me|a|an|its|this|the|better|suitable|neat|simple|clear|detailed|labelled|labeled|block|circuit|architecture|er|uml|class|sequence|state|bar|pie|line) )*(?:diagrams?|images?|figures?|illustrations?|sketch(?:es)?|graphs?(?! (?:theory|algorithms?|traversal|data structure|search|coloring|colouring)\b)|flow ?charts?|charts?|schematics?|drawings?|visuals?|(?:graphical|pictorial|visual|diagrammatic) representation)\b`;
+  const request = new RegExp("\\b(?:show|give|make|generate|create|include|provide|display|add|need|want|with|using|via|as|through|in the form of) " + visual);
+  const standalone = new RegExp("^" + visual + "(?: (?:of|for|to|on|from)\\b|[.!?]*$)");
+  if (/\b(?:show|display|give|provide|illustrate) (?:me )?(?:(?:its|the|a|an|internal|external|labelled|labeled) )*(?:structure|architecture|architecture diagram|labelled version|labeled version|circuit|topology)\b/.test(normalized) ||
+      /\b(?:draw|sketch|show|with|using|give|include) (?:a |an |the |neat |labelled |labeled )*(?:daigram|diagarm|diagam|flow-chart)\b/.test(normalized))return 'explain_and_draw';
+  // Explicit requests can describe a visual by its parts or presentation.
+  if (/\b(?:show|map|lay|depict|render|present|express|demonstrate)\b.{0,85}\b(?:visually|graphically|as (?:a |an )?(?:flow ?chart|schematic|diagram)|with (?:arrows|boxes and arrows))\b/.test(normalized))return 'explain_and_draw';
+  if (instruction.test(normalized) || request.test(normalized) || standalone.test(normalized) ||
+      /\b(?:diagrammatically|represent graphically|explain (?:it |this )?visually|visual explanation)\b/.test(normalized)) {
     return 'explain_and_draw';
   }
-
-  // Actionable request to draw, sketch, illustrate, or explain with a diagram/flowchart/block diagram
-  const hasDrawVerb =
-    /\b(?:draw|sketch|illustrate|diagrammatically|with\s+(?:a\s+|an\s+)?(?:neat\s+)?(?:labelled\s+|labeled\s+)?(?:diagram|flowchart|flow\s*chart|block\s+diagram|circuit|schematic|figure|architecture\s+diagram|er\s+diagram|uml|model)|show\s+(?:via|using|with)\s+(?:a\s+)?(?:diagram|flowchart|block\s+diagram)|(?:show|give|provide|explain)\s+(?:me\s+)?(?:the\s+|a\s+|an\s+)?(?:neat\s+)?(?:labelled\s+|labeled\s+)?(?:diagram|flowchart|flow\s*chart|block\s+diagram|circuit\s+(?:diagram|layout)|schematic(?:\s+diagram)?|er\s+diagram|uml\s+diagram|architecture\s+diagram))\b/i.test(
-      normalized,
-    );
-  const startsWithFlowOrBlockTopic =
-    /^\s*(?:flowchart|flow\s*chart|block\s+diagram|circuit\s+diagram|er\s+diagram|architecture\s+diagram)\s+(?:to|for|of)\b/i.test(
-      normalized,
-    );
-
-  if (hasDrawVerb || startsWithFlowOrBlockTopic) {
-    return 'explain_and_draw';
-  }
-
   return 'none';
+}
+
+export function visualFollowUp(question:string){
+  return /^(?:(?:can|could|would) you |please )?(?:draw|show|give|generate|illustrate|explain|sketch|display|provide) (?:me |it |its |this |that |the |a |an |better |neat |suitable |with |labelled |labeled |internal |external )*(?:it|this|that|structure|version|architecture|diagram|figure|sketch|image|flowchart)[.!?]*$/.test(normalizeVisualQuestion(question));
+}
+
+export function storedDiagramRequested(question: string) {
+  return isDiagramOrDrawRequest(question.split('\nFollow-up: ').at(-1) || '');
 }
 
 export function isDiagramOrDrawRequest(question: string): boolean {
@@ -371,6 +365,8 @@ export function retrieveRelevantVisuals(
       const figRegex = new RegExp(`\\b(?:fig(?:ure)?\\.?)\\s*${figId.replace('.', '\\.')}\\b`, 'i');
       if (figRegex.test(`${titleLower} ${captionLower} ${ocrLower} ${descriptionLower}`)) {
         score += 20;
+        directTermCount += 2;
+        matchedTerms.push('figure '+figId);
       }
     }
 
@@ -451,7 +447,7 @@ export function retrieveRelevantVisuals(
     .filter((entry) => {
       if (entry.explicitPageMatch) return true;
       if (wantsDiagram) {
-        return entry.matchedTerms.length >= 1 && (entry.directTermCount >= 1 || entry.score >= 3.5);
+        return entry.directTermCount >= 1;
       }
       // For text-only queries (not asking for a diagram), require high direct visual relevance
       return entry.directTermCount >= 2 && entry.score >= 10;
@@ -516,6 +512,7 @@ export function selectMessageVisuals(
 
   return chosen.slice(0, 3).map((visual) => ({
     id: visual.id,
+    ...(visual.bbox ? {bbox:visual.bbox} : {}),
     document_id: visual.document_id,
     page_number: visual.page_number,
     storage_path: visual.storage_path,
@@ -846,35 +843,16 @@ export function enforceManualDiagramGuidanceAnswer(input: {
       .replace(/\[(?:Extracted|Original|Visual)?\s*(?:PDF\s*)?Diagram[^\]]*\]/gi, ''),
   ).replace(/\n{3,}/g, '\n\n').trim();
 
-  if (input.diagramRequestMode === 'none') {
-    return withoutTokensOrAscii;
+  return withoutTokensOrAscii;
+}
+
+/** Fetch every ordered metadata page, without downloading image bytes. */
+export async function readTutorIndex<T,E>(read:(from:number,to:number)=>PromiseLike<{data:T[]|null;error:E|null}>) {
+  const rows:T[]=[];
+  for (;;) {
+    const {data,error}=await read(rows.length,rows.length+199);
+    if(error) return {data:null,error};
+    rows.push(...(data||[]));
+    if(!data || data.length<200) return {data:rows,error:null};
   }
-
-  const requiredDisclaimer =
-    input.diagramRequestMode === 'draw_only'
-      ? DIAGRAM_ONLY_DISCLAIMER
-      : DIAGRAM_REQUEST_DISCLAIMER;
-
-  const hasDisclaimer =
-    withoutTokensOrAscii.includes(DIAGRAM_REQUEST_DISCLAIMER) ||
-    withoutTokensOrAscii.includes(DIAGRAM_ONLY_DISCLAIMER) ||
-    /(?:cannot\s+(?:draw|generate)\s+(?:a\s+)?visual\s+diagram\s+directly)/i.test(withoutTokensOrAscii);
-
-  if (hasDisclaimer) {
-    return withoutTokensOrAscii;
-  }
-
-  const lines = withoutTokensOrAscii.split('\n');
-  const firstNonEmptyIdx = lines.findIndex((l) => l.trim().length > 0);
-  const firstLine = firstNonEmptyIdx >= 0 ? lines[firstNonEmptyIdx].trim() : '';
-  const isTitleHeading = /^#{1,3}\s+/.test(firstLine) || /^\*\*[^*]+\*\*$/.test(firstLine);
-
-  if (isTitleHeading && firstNonEmptyIdx >= 0) {
-    lines.splice(firstNonEmptyIdx + 1, 0, '', requiredDisclaimer);
-    return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-  }
-
-  return withoutTokensOrAscii
-    ? `${requiredDisclaimer}\n\n${withoutTokensOrAscii}`
-    : requiredDisclaimer;
 }

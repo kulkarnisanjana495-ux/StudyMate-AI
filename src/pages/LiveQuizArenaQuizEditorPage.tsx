@@ -189,7 +189,7 @@ export const LiveQuizArenaQuizEditorPage: React.FC = () => {
   const { colleges } = useLiveQuizArenaAdmin();
   const adminCollege = colleges[0];
   const adminCollegeId = adminCollege?.id || '';
-  const adminCollegeName = adminCollege?.name || 'Verified College';
+  const adminCollegeName = adminCollege?.name || 'College';
 
   const [form, setForm] = useState<QuizFormState>(() => createEmptyForm(adminCollegeId));
   const [options, setOptions] = useState<LiveQuizAudienceOptions>(emptyAudienceOptions);
@@ -634,14 +634,14 @@ export const LiveQuizArenaQuizEditorPage: React.FC = () => {
                 1. College Audience Scope
               </span>
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                Verified Institution
+                Profile college
               </span>
             </div>
             <div className="text-base font-bold text-slate-900 dark:text-white">
               College: {adminCollegeName}
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Your administrator account is registered with this college. You can create quizzes only for students belonging to your verified college.
+              Your administrator account is registered with this college. You can create quizzes only for students belonging to your profile college.
             </p>
           </div>
 

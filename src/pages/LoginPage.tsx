@@ -75,9 +75,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
     if (!user) {
       return;
     }
-    const isEmailUnconfirmed = user.app_metadata?.provider === 'email' && !user.email_confirmed_at;
+    const isEmailUnconfirmed = !user.email_confirmed_at;
     if (!isEmailUnconfirmed) {
       if (isAdminLogin) {
+        // Finalize a pending signup through the server before checking the newly issued role.
+        if (user.app_metadata?.account_role !== 'admin' && user.user_metadata?.admin_registration_token) {
+          navigate('/auth/callback?admin=true', { replace: true });
+          return;
+        }
         // Reject authenticated student trying to access admin login
         if (user.app_metadata?.account_role !== 'admin') {
           signOut().then(() => {
@@ -109,12 +114,23 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
     }
   }, [user, profile, navigate, location, isAdminLogin, signOut]);
 
+  const authenticatedAdmin = isAdminLogin && user?.app_metadata?.account_role === 'admin' && !!user.email_confirmed_at;
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setIsUnverified(false);
     setResendMessage(null);
 
+    if (authenticatedAdmin) {
+      setLoading(true);
+      try {
+        await verifyAdminAccountSecret(secretCode.trim());
+        navigate('/live-quiz-arena/admin', {replace:true});
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Secret verification failed.');
+      } finally { setLoading(false); }
+      return;
+    }
     if (!email.trim()) {
       setError(isAdminLogin ? 'Please enter your Admin ID or registered email.' : 'Please enter your email address.');
       return;
@@ -137,7 +153,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
       });
 
       // If user exists but email is not confirmed
-      if (loggedInUser && !loggedInUser.email_confirmed_at && loggedInUser.app_metadata?.provider === 'email') {
+      if (loggedInUser && !loggedInUser.email_confirmed_at) {
         setIsUnverified(true);
         setError('Please verify your email address before signing in.');
         return;
@@ -145,6 +161,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
 
       if (loggedInSession && loggedInUser) {
         if (isAdminLogin) {
+          if (loggedInUser.app_metadata?.account_role !== 'admin' && loggedInUser.user_metadata?.admin_registration_token) {
+            navigate('/auth/callback?admin=true', { replace: true });
+            return;
+          }
           if (loggedInUser.app_metadata?.account_role !== 'admin') {
             await signOut();
             setError('This account is not registered as an administrator. Please use Student Login.');
@@ -355,10 +375,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
           </div>
         )}
 
-        {/* OAuth Buttons (Student portal only) */}
-        {!isAdminLogin && (
+        {/* OAuth for both portals */}
+        {!authenticatedAdmin && (
           <div className="mb-6">
-            <OAuthButtons
+            <OAuthButtons next={isAdminLogin ? "/live-quiz-arena/admin" : undefined}
               onError={(err) => setError(err)}
             />
             <div className="my-5 border-t border-slate-200 dark:border-slate-800" />
@@ -367,6 +387,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
 
         {/* Form */}
         <form onSubmit={handleSubmit} className="space-y-4">
+          {authenticatedAdmin ? <p>Email Verified &middot; {user?.email}</p> : <>
           <Input
             label={isAdminLogin ? 'Admin ID or Registered Email' : 'Email'}
             type={isAdminLogin ? 'text' : 'email'}
@@ -414,6 +435,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
             </div>
           </div>
 
+          </>}
           {/* Secret Code (admin only) */}
           {isAdminLogin && (
             <div>

@@ -1,3 +1,4 @@
+import { TutorFigure } from '../components/aiTutor/TutorFigure';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDown, Bot, Check, CheckCircle2, ChevronLeft, ChevronRight, FileText, History, Loader2, Pause, Pencil, Play, Plus, Share2, Sparkles, Square, Trash2, UploadCloud, Volume2, VolumeX, X } from 'lucide-react';
 import { Alert } from '../components/ui/Alert';
@@ -1795,6 +1796,10 @@ export const AITutorPage: React.FC = () => {
                     {message.role === 'assistant' ? (
                       <div className="space-y-2 text-sm text-slate-700 dark:text-slate-300">
                         <AssistantMarkdown content={message.content} />
+                        <TutorFigure key={message.id} message={message} title={conversationDocument?.title}
+                          documentId={conversationDocument?.id} pdfPath={conversationDocument?.storage_path}
+                          save={value=>setMessages(current=>current.map(item=>item.id===message.id && item.content===message.content ? {...item,structured_diagram:value} : item))}
+                          open={page=>setCitationInspector({message,page})} ask={q=>void processSubmittedPrompt(q)}/>
                       </div>
                     ) : isEditingThis ? (
                       <div className="mt-2 space-y-3">

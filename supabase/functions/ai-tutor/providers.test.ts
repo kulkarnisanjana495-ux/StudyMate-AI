@@ -702,3 +702,64 @@ test('strict diagram JSON prompts send additionalProperties:false schema to Groq
   assert.equal('additionalProperties' in geminiBody.generationConfig.responseSchema, false);
   assert.deepEqual(Object.keys(geminiOut).sort(), ['edges', 'nodes']);
 });
+
+test('Tutor prefers Gemini and recovers on Groq after quota failure', async () => {
+  const {provider,requests} = harness([jsonResponse({},429),modelListResponse(),groqResponse({answer:'Recovered'})]);
+  assert.equal((await provider('Test',1000,{...config,preferGemini:true})).answer,'Recovered');
+  assert.match(requests[0].url,/googleapis/);
+  assert.match(requests.at(-1)!.url,/groq/);
+});
+
+test('Gemini-only configuration does not require a Groq key to reach the diagram model',async()=>{
+  for(const preferGemini of [true,false]){
+    const {provider,requests}=harness([geminiResponse({nodes:[],edges:[]})]);
+    const reply=await provider('diagram',1000,{geminiApiKey:config.geminiApiKey,preferGemini});
+    assert.deepEqual(reply,{nodes:[],edges:[]});
+    assert.equal(requests.length,1);
+    assert.match(requests[0].url,/googleapis/);
+  }
+});
+
+import {generateFigure} from './figure.ts';
+
+test('formatted Impinger answer uses actual diagram provider schema and survives Gemini quota failure',async()=>{
+  const question='Draw and explain the Standard Impinger.';
+  const answer=[
+    '## Standard Impinger','### 1. Definition',
+    'A standard impinger collects airborne particles by passing air through collecting liquid.',
+    '### 2. Construction','- **Inlet tube**: directs air into the liquid.',
+    '- **Glass bottle**: contains collecting liquid.','- **Outlet tube**: connects to the suction pump.',
+    '### 3. Working Principle','The air enters through the inlet tube and leaves through the outlet tube.',
+    '### 4. Applications','Air monitoring.'
+  ].join('\n');
+  const labels=['Inlet tube','Collecting liquid','Glass bottle','Outlet tube','Suction pump'];
+  const plan={main_concept:'Standard Impinger',diagram_type:'engineering_block',
+    essential_components:labels.map((label,i)=>({id:'n'+i,label,role:'essential',subsystem:'sampler'})),
+    relationships:[[0,1,'air'],[2,1,'contains'],[1,3,'air'],[3,4,'air']].map(([a,b,label])=>({
+      from:'n'+a,to:'n'+b,label,direction:'unidirectional',meaning:label}))};
+  const {provider,requests}=harness([jsonResponse({},429),modelListResponse(),groqResponse(plan)]);
+  const reasons:string[]=[];
+  const result=await generateFigure(question,answer,'',[],(prompt,tokens,retry,spec)=>
+    provider(spec??prompt,tokens,{...config,preferGemini:!retry}),code=>reasons.push(code),'10 marks');
+  assert.deepEqual(reasons,[]);
+  assert.equal(result?.nodes.length,5);
+  const gemini=JSON.parse(String(requests[0].init.body));
+  assert.ok(gemini.generationConfig.responseSchema.properties.shapes);
+  assert.match(gemini.contents[0].parts[0].text,/10 marks/);
+  assert.doesNotMatch(gemini.contents[0].parts[0].text,/Ground terminology and sequence in supplied PDF pages/);
+  assert.equal(JSON.parse(String(requests.at(-1)!.init.body)).response_format.json_schema.name,'academic_illustration');
+});
+
+test('invalid generation switches to a compact graph and retains provider diagnostics',async()=>{
+  const codes:string[]=[];
+  const result=await generateFigure('Draw a signal chain','Microphone sends audio to the speaker via an amplifier.','',[],
+    async (_prompt,_tokens,retry,spec)=>{
+      if(!retry) throw Object.assign(new Error(),{category:'request_timeout'});
+      assert.equal(spec?.responseSchema?.name,'strict_tutor_diagram');
+      assert.doesNotMatch(spec!.components.answerContract,/essential_components/);
+      return {nodes:[{id:'a',label:'Microphone'},{id:'b',label:'Amplifier'},{id:'c',label:'Speaker'}],
+        edges:[{from:'a',to:'b',label:'audio'},{from:'b',to:'c',label:'audio'}]};
+    },code=>codes.push(code));
+  assert.deepEqual(codes,['provider_request_timeout']);
+  assert.equal(result?.nodes.length,3);
+});

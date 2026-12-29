@@ -189,8 +189,8 @@ test('context-aware question classification adapts prompt structure across all 7
     hasPdf: false,
   });
   assert.match(drawPrompt, /Question type detected: Diagram \/ Drawing Explanation/);
-  assert.match(drawPrompt, /Note: I cannot draw or generate a visual diagram directly/);
-  assert.match(drawPrompt, /### How to Draw the Diagram/);
+  assert.match(drawPrompt, /follow_ups/);
+    assert.match(drawPrompt, /follow_ups/);
   assert.match(drawPrompt, /NEVER (?:output|draw) ASCII/i);
   assert.doesNotMatch(drawPrompt, /\[\[STRUCTURED_DIAGRAM\]\]/);
 

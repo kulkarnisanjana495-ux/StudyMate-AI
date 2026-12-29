@@ -59,8 +59,8 @@ test('cleanDepartmentLabel: maps standard variations and shortcuts to canonical 
   assert.equal(cleanDepartmentLabel('CE'), 'Civil Engineering (CE)');
 
   // AIML
-  assert.equal(cleanDepartmentLabel('Artificial Intelligence and Machine Learning'), 'Artificial Intelligence and Machine Learning (AIML)');
-  assert.equal(cleanDepartmentLabel('AIML'), 'Artificial Intelligence and Machine Learning (AIML)');
+  assert.equal(cleanDepartmentLabel('Artificial Intelligence and Machine Learning'), 'Artificial Intelligence and Machine Learning (AI & ML)');
+  assert.equal(cleanDepartmentLabel('AIML'), 'Artificial Intelligence and Machine Learning (AI & ML)');
 });
 
 test('cleanDepartmentLabel: preserves custom and dynamic academic departments', () => {
@@ -425,7 +425,7 @@ test('matchesLiveQuizAudience: multi-dropdown combination filters correctly acro
 // Test Suite 8: Required Target Verification Cases (BEC AIML & CSE Streamline)
 // -----------------------------------------------------------------------------
 test('AIML normalization: resolves AI & ML, AI/ML, and AIML to canonical label and matches bidirectionally', () => {
-  const canonical = 'Artificial Intelligence and Machine Learning (AIML)';
+  const canonical = 'Artificial Intelligence and Machine Learning (AI & ML)';
   assert.equal(cleanDepartmentLabel('AI & ML'), canonical);
   assert.equal(cleanDepartmentLabel('AI/ML'), canonical);
   assert.equal(cleanDepartmentLabel('AIML'), canonical);

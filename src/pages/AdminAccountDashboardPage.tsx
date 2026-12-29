@@ -24,7 +24,7 @@ export const AdminAccountDashboardPage: React.FC = () => {
           Admin Dashboard{fullName ? ` — ${fullName}` : ''}
         </h1>
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-          You are signed in to your verified administrator account.
+          Email Verified. You are signed in as an administrator.
         </p>
         <div className="mt-7 flex flex-wrap gap-3">
           <Link to="/live-quiz-arena/admin">

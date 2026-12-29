@@ -10,3 +10,20 @@ production_schema_backup.sql
 supabase/remote_schema.sql
 supabase/.branches/
 supabase/.temp/
+
+# Local exports, test runs and deployment metadata
+*.zip
+*.dump
+*.sql.gz
+*.bak
+*.tmp
+*.tsbuildinfo
+*.pem
+*.key
+*.pfx
+*.p12
+.vercel/
+playwright-report/
+test-results/
+/*backup*.sql
+/*dump*.sql

@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Mail, Lock, User, Eye, EyeOff, UserPlus, GraduationCap, ShieldCheck, Building, MapPin, X } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
-import { signUpWithEmail } from '../services/auth/authService';
+import { signInWithGoogle, signInWithGithub, signUpWithEmail } from '../services/auth/authService';
 import { beginAdminAccountRegistration, completeAdminAccountRegistration } from '../services/auth/adminAuthService';
 import { checkAdminIdAvailability, saveAdminLocalMapping } from '../services/liveQuizArena/liveQuizArenaService';
 import { normalizeAdminId } from '../../supabase/functions/_shared/liveQuizArenaContract';
@@ -25,6 +25,7 @@ export const AdminSignupPage: React.FC = () => {
   const [department, setDepartment] = useState('');
   const [isCustomDepartment, setIsCustomDepartment] = useState(false);
   const [email, setEmail] = useState('');
+  const [provider, setProvider] = useState('email');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
@@ -150,13 +151,13 @@ export const AdminSignupPage: React.FC = () => {
     }
 
     // Validate 5: Password
-    if (password.length < 6) {
+    if (provider === "email" && password.length < 6) {
       setError('Password must contain at least 6 characters.');
       return;
     }
 
     // Validate 6: Confirm Password
-    if (password !== confirmPassword) {
+    if (provider === "email" && password !== confirmPassword) {
       setError('Passwords do not match. Please re-enter.');
       return;
     }
@@ -210,6 +211,12 @@ export const AdminSignupPage: React.FC = () => {
         college_name: resolvedCollegeName, invitation_code: queryInvite.trim() || undefined,
       });
 
+      if (provider !== 'email') {
+        sessionStorage.setItem('admin_oauth_intent', adminRegistrationToken);
+        await (provider === 'google' ? signInWithGoogle : signInWithGithub)('/live-quiz-arena/admin');
+        return;
+      }
+      sessionStorage.removeItem('admin_oauth_intent');
       const { user: registeredUser, session: registeredSession, requiresVerification } =
         await signUpWithEmail({
           email: email.trim(),
@@ -383,7 +390,7 @@ export const AdminSignupPage: React.FC = () => {
               </div>
             )}
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Enter or select your authorized institution.
+              Choose your college for quiz organization.
             </p>
           </div>
 
@@ -426,7 +433,14 @@ export const AdminSignupPage: React.FC = () => {
             </p>
           </div>
 
-          {/* Field 6: Password */}
+          <label className="block text-sm">Sign up with the email entered above
+            <select className="block rounded border p-2 w-full bg-transparent" value={provider} onChange={e=>setProvider(e.target.value)}>
+              <option value="email">Email and password</option>
+              <option value="google">Google</option>
+              <option value="github">GitHub</option>
+            </select>
+          </label>
+          {provider === 'email' && <>
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
               Password <span className="text-rose-500">*</span>
@@ -484,6 +498,7 @@ export const AdminSignupPage: React.FC = () => {
             </div>
           </div>
 
+          </>}
           <Button
             type="submit"
             variant="primary"

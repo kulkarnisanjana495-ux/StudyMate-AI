@@ -78,6 +78,7 @@ type ProviderOptions = {
   now?: () => number;
 };
 type ProviderConfig = {
+  preferGemini?: boolean;
   groqApiKey?: string;
   geminiApiKey?: string;
   geminiModel?: string;
@@ -238,7 +239,9 @@ function removeResponseWrappers(value: Record<string, unknown>): Record<string, 
 }
 
 function isDiagramJsonPayload(value: Record<string, unknown>): boolean {
-  return Array.isArray(value.nodes) && Array.isArray(value.edges) && !('answer' in value) && !('questions' in value);
+  return ((Array.isArray(value.nodes) && Array.isArray(value.edges)) ||
+    (typeof value.title==='string' && (Array.isArray(value.shapes) || Array.isArray(value.points)))) &&
+    !('answer' in value) && !('questions' in value);
 }
 
 function isDiagramPlanPayload(value: Record<string, unknown>): boolean {
@@ -806,11 +809,25 @@ export function createTutorProvider(options: ProviderOptions = {}) {
     maxOutputTokens: number,
     config: ProviderConfig,
   ): Promise<Record<string, unknown>> {
+    const preferred = config.geminiModel?.trim() || GEMINI_DEFAULT_MODEL;
+    if (config.preferGemini && config.geminiApiKey && config.groqApiKey && GEMINI_MODEL_PATTERN.test(preferred)) {
+      const budget = fitTutorPromptToBudget(promptInput, maxOutputTokens, {...GEMINI_REQUEST_BUDGET, model: preferred});
+      try {
+        const out = await callGemini(budget.prompt, budget.maxOutputTokens, config.geminiApiKey, preferred,
+          budget.metrics, {}, typeof promptInput === 'object' ? promptInput.responseSchema : undefined);
+        config.onDeliveredBudget?.({provider:'gemini', deliveredChunks:budget.deliveredChunks});
+        return attachDeliveredChunks(out, budget.deliveredChunks);
+      } catch (error) {
+        if (!(error instanceof ProviderFailure)) throw error;
+        recordFailure(error, true, budget.metrics);
+        config = {...config, geminiApiKey: undefined};
+      }
+    }
     const groqModel = GROQ_MODEL;
     const responseSchema = typeof promptInput === 'object' ? promptInput.responseSchema : undefined;
     const groqBudgeted = fitTutorPromptToBudget(promptInput, maxOutputTokens, GROQ_REQUEST_BUDGET);
 
-    if (!config.groqApiKey) {
+    if (!config.groqApiKey && !config.geminiApiKey) {
       recordFailure(
         new ProviderFailure('groq', groqModel, null, 0, 'missing_credentials', false),
         false,
@@ -827,7 +844,7 @@ export function createTutorProvider(options: ProviderOptions = {}) {
     let triggerFailure: ProviderFailure | null = null;
     let recoveryAttempted = false;
 
-    try {
+    if (config.groqApiKey) try {
       const out = await callGroq(
         groqBudgeted.prompt,
         groqBudgeted.maxOutputTokens,
@@ -926,6 +943,12 @@ export function createTutorProvider(options: ProviderOptions = {}) {
       }
     }
 
+    if (!config.geminiApiKey && triggerFailure) {
+      throw new TutorProviderError(buildTutorProviderErrorMessage(triggerFailure, true), {
+        category:triggerFailure.category,provider:triggerFailure.provider,
+        providerHttpStatus:triggerFailure.httpStatus,fallbackAttempted:!!config.preferGemini,
+      });
+    }
     const configuredGeminiModel = config.geminiModel?.trim();
     const geminiModel = configuredGeminiModel || GEMINI_DEFAULT_MODEL;
     if (!config.geminiApiKey || !GEMINI_MODEL_PATTERN.test(geminiModel)) {

@@ -161,6 +161,7 @@ export const DashboardPage: React.FC = () => {
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
                 Welcome back, <button type="button" onClick={() => user?.id && navigate(`/profiles/${user.id}`)} className="underline decoration-transparent underline-offset-4 hover:decoration-current focus:outline-none focus:decoration-current">{studentName}</button> 👋
               </h1>
+              <span className="text-xs text-slate-200">{user?.email_confirmed_at ? 'Email Verified' : 'Email Not Verified'}</span>
               <p className="text-xs sm:text-sm text-slate-300">
                 StudyMate AI • Your personalized academic learning assistant.
               </p>

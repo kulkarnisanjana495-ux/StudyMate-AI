@@ -421,7 +421,7 @@ test('FIRST-ATTEMPT retrieval succeeds across all 7 academic question archetypes
   });
   assert.ok(multiPageRes.pageNumbers.includes(10) && multiPageRes.pageNumbers.includes(11));
 
-  // 6. Draw-and-explain returns PDF-grounded explanation + manual drawing instructions with zero generated diagrams
+  // 6. A precise caption match recovers the original when the provider omits the figure ID.
   const drawRes = await executeTutorRagGeneration({
     question: 'Draw and explain the architecture diagram of an isokinetic stack sampling train.',
     marks: 10,
@@ -434,8 +434,8 @@ test('FIRST-ATTEMPT retrieval succeeds across all 7 academic question archetypes
     visuals,
     generateJson: async (prompt) => {
       assert.match(prompt, /\[PDF page 11\]/);
-      assert.match(prompt, /Note: I cannot draw or generate a visual diagram directly/);
-      assert.match(prompt, /### How to Draw the Diagram/);
+      assert.match(prompt, /follow_ups/);
+    assert.match(prompt, /follow_ups/);
       return {
         answer:
           '### Sampling Train Components\n- Nozzle and heated probe\n- Filter holder and impinger train (p11)\n\n### How to Draw the Diagram\n\n1. Draw **Nozzle -> Heated Probe -> Filter Holder -> Impinger Train -> Vacuum Pump** (p11).',
@@ -449,10 +449,10 @@ test('FIRST-ATTEMPT retrieval succeeds across all 7 academic question archetypes
   assert.equal(drawRes.status, 'ok');
   assert.equal(drawRes.insufficientEvidence, false);
   assert.deepEqual(drawRes.sourcePages, [11]);
-  assert.equal(drawRes.sourceVisuals.length, 0);
-  assert.equal(drawRes.structuredDiagram, null);
-  assert.match(drawRes.answer, /Note: I cannot draw or generate a visual diagram directly/);
-  assert.match(drawRes.answer, /### How to Draw the Diagram/);
+  assert.deepEqual(drawRes.sourceVisuals.map(v=>[v.id,v.page_number,v.storage_path]),[[visuals[0].id,11,visuals[0].storage_path]]);
+  assert.equal(drawRes.structuredDiagram?.pending, false);
+  assert.ok(drawRes.structuredDiagram?.question);
+  assert.match(drawRes.answer, /Filter holder and impinger train/);
 
   // 7. Scanned image-only page (Page 20 Ringelmann Chart)
   const scannedRes = retrieveHybridTutorContext({

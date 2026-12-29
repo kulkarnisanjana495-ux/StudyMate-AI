@@ -30,7 +30,7 @@ export const AuthCallbackPage: React.FC = () => {
   const [countdown, setCountdown] = useState(0);
 
   const hasHandledSuccessRef = useRef(false);
-  const hasInitiatedRef = useRef(false);
+
 
   useEffect(() => {
     let timer: NodeJS.Timeout;
@@ -41,8 +41,7 @@ export const AuthCallbackPage: React.FC = () => {
   }, [countdown]);
 
   useEffect(() => {
-    if (hasInitiatedRef.current) return;
-    hasInitiatedRef.current = true;
+
     const adminRedirect = new URLSearchParams(location.search).get('next') === '/live-quiz-arena/admin' || new URLSearchParams(location.search).get('admin') === 'true';
 
     let isCancelled = false;
@@ -70,6 +69,11 @@ export const AuthCallbackPage: React.FC = () => {
         // use fallback
       }
 
+      if (!authenticatedUser?.email_confirmed_at || authenticatedUser.id !== userId) {
+        setStatus('error');
+        setErrorMessage('Email Not Verified. Confirm your email before signing in.');
+        return;
+      }
       const isRegisteredAdmin = authenticatedUser?.app_metadata?.account_role === 'admin';
 
       // Strict role rejection in callback:
@@ -80,17 +84,12 @@ export const AuthCallbackPage: React.FC = () => {
         return;
       }
 
-      if (adminRedirect && !isRegisteredAdmin) {
-        await supabase.auth.signOut();
-        setStatus('error');
-        setErrorMessage('This account is registered as a student. Please use Student Login.');
-        return;
-      }
-
-      if (isRegisteredAdmin && authenticatedUser?.email) {
+      if (adminRedirect && authenticatedUser.email) {
         let registration: Awaited<ReturnType<typeof completeAdminAccountRegistration>>;
         try {
-          registration = await completeAdminAccountRegistration();
+          const intent = authenticatedUser.user_metadata?.admin_registration_token ? null : sessionStorage.getItem('admin_oauth_intent');
+          registration = await completeAdminAccountRegistration(intent || undefined);
+          sessionStorage.removeItem('admin_oauth_intent');
         } catch (registrationError) {
           console.error('[admin-auth] registration finalization failed', {
             stage: 'email_verification_callback',
@@ -123,9 +122,7 @@ export const AuthCallbackPage: React.FC = () => {
           }
         }
 
-        const isSecretConfigured = registration.registration_source === 'admin_signup'
-          ? registration.secret_configured
-          : Boolean(authenticatedUser?.user_metadata?.secret_selected_at);
+        const isSecretConfigured = registration.secret_configured;
         if (!isCancelled) {
           if (isSecretConfigured) {
             navigate('/admin/login', { replace: true });
@@ -238,7 +235,7 @@ export const AuthCallbackPage: React.FC = () => {
           }
           if (newSession?.user && !hasHandledSuccessRef.current) {
             subscription.unsubscribe();
-            await completeSuccessfulAuth(newSession.user.id);
+            setTimeout(() => void completeSuccessfulAuth(newSession.user.id), 0);
           }
         });
 
@@ -313,9 +310,10 @@ export const AuthCallbackPage: React.FC = () => {
       }
     }
 
-    handleAuthCallback();
+    const start = setTimeout(() => void handleAuthCallback(), 0);
 
     return () => {
+      clearTimeout(start);
       isCancelled = true;
     };
   }, [navigate, location.search]);
@@ -333,7 +331,8 @@ export const AuthCallbackPage: React.FC = () => {
     try {
       setResending(true);
       setResendFeedback(null);
-      await resendVerificationEmail(resendEmail.trim());
+      await resendVerificationEmail(resendEmail.trim(), new URLSearchParams(location.search).get('admin') === 'true'
+        ? {emailRedirectTo: window.location.origin + '/auth/callback?admin=true'} : undefined);
       setResendFeedback({
         type: 'success',
         message: `A new verification email has been sent to ${resendEmail.trim()}. Please check your inbox.`,

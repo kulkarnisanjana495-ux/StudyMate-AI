@@ -120,11 +120,11 @@ test('AdminProfileMenu renders profile icon without permanent name and displays 
 
 test('Admin Dashboard keeps only a single Create Quiz entry across layout and dashboard page', () => {
   const layoutSource = fs.readFileSync(
-    path.resolve(process.cwd(), 'StudyMate-AI-question-papers-git/src/pages/LiveQuizArenaAdminLayout.tsx'),
+    path.resolve(process.cwd(), 'src/pages/LiveQuizArenaAdminLayout.tsx'),
     'utf8'
   );
   const dashboardSource = fs.readFileSync(
-    path.resolve(process.cwd(), 'StudyMate-AI-question-papers-git/src/pages/LiveQuizArenaDashboardPage.tsx'),
+    path.resolve(process.cwd(), 'src/pages/LiveQuizArenaDashboardPage.tsx'),
     'utf8'
   );
 

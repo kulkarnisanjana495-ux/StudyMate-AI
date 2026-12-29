@@ -29,7 +29,11 @@ test('verified Admin registration completion and secret selection never request 
     adminAuth.indexOf('async function verifySecret('),
   );
   assert.match(completeRegistration, /complete_admin_account_registration/);
-  assert.match(selectSecret, /admin_account_secret_credentials/);
+  assert.match(selectSecret, /storeSecret\(admin, account, secretHash, salt, true\)/);
+  assert.match(adminAuth, /rpc\('store_admin_account_secret'/);
+  const ownership = readFileSync(new URL('../../migrations/20261229120000_email_and_arena_ownership.sql', import.meta.url), 'utf8');
+  assert.match(ownership, /INSERT INTO public\.admin_account_secret_credentials/);
+  assert.match(ownership, /UPDATE public\.admin_auth_session_proofs SET revoked_at/);
   assert.doesNotMatch(adminAuth, /register_live_quiz_admin_membership|approve_live_quiz_admin_membership_atomic/);
   assert.doesNotMatch(secretPage, /registerAdminCollege|signup-pending|membership approval/i);
 });
@@ -46,8 +50,9 @@ test('result release verifies the Auth account college and quiz college before i
     liveQuizArena.indexOf('async function getStudentQuizResults('),
   );
   assert.match(release, /loadAdminCollegeId\(admin, userId\)/);
-  assert.match(release, /from\('live_quizzes'\)[\s\S]*?select\('id, college_id'\)[\s\S]*?eq\('id', quizId\)/);
+  assert.match(release, /from\('live_quizzes'\)[\s\S]*?select\('id, college_id, created_by'\)[\s\S]*?eq\('id', quizId\)/);
   assert.match(release, /if \(!quiz\) throw new RequestError\(404/);
+  assert.match(release, /quiz\.created_by !== userId[\s\S]*?throw new RequestError\(403[\s\S]*?admin\.rpc/);
   assert.match(release, /quiz\.college_id !== registeredCollegeId[\s\S]*?throw new RequestError\(403/);
   assert.ok(release.indexOf('quiz.college_id !== registeredCollegeId') < release.indexOf("admin.rpc('release_live_quiz_results'"));
   assert.match(release, /p_user_id: userId/);

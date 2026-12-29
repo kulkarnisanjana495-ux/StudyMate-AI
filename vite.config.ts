@@ -1,3 +1,4 @@
+import {quizMockDev} from './quizMockDev.ts';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
@@ -25,7 +26,11 @@ export default defineConfig(({mode}) => {
   const resolvedPublicAppUrl = resolveBuildPublicAppUrl(env);
 
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [
+      react(), tailwindcss(),
+      mode === 'development' && env.VITE_SUPABASE_URL === 'https://zsbtxwiumftuknheynrh.supabase.co'
+        && env.QUIZ_MOCK_LOCAL_DEV !== 'false' && quizMockDev(env.VITE_SUPABASE_URL),
+    ],
     define: resolvedPublicAppUrl && !env.VITE_APP_URL && !env.VITE_PUBLIC_APP_URL
       ? {'import.meta.env.VITE_APP_URL': JSON.stringify(resolvedPublicAppUrl)}
       : undefined,

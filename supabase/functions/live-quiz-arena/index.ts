@@ -54,7 +54,7 @@ import {
   rankLiveQuizResults,
 } from '../_shared/liveQuizArenaResults.ts';
 
-type AdminClient = ReturnType<typeof createClient>;
+type AdminClient = ReturnType<typeof serviceClient>;
 
 class RequestError extends Error {
   constructor(
@@ -78,7 +78,7 @@ function response(request: Request, body: unknown, status = 200): Response {
   return liveQuizArenaResponse(request, body, status, configuredOrigins);
 }
 
-function serviceClient(): AdminClient {
+function serviceClient() {
   const url = Deno.env.get('SUPABASE_URL');
   const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   if (!url || !key) throw new RequestError(500, 'Live Quiz Arena backend is not configured.');
@@ -1711,8 +1711,8 @@ async function validateAudience(
     return;
   }
   const options = buildAudienceOptions(profiles);
-  const allowed: Record<keyof LiveQuizAudience, string[]> = options;
-  for (const field of Object.keys(allowed) as Array<keyof LiveQuizAudience>) {
+  const allowed = options;
+  for (const field of Object.keys(allowed) as Array<keyof typeof allowed>) {
     if (allowed[field].length > 0) {
       if (field === 'departments' || field === 'branches') {
         const hasInvalid = audience[field].some(
@@ -1901,7 +1901,7 @@ async function saveDraft(
   const verifiedCollegeId = await loadAdminCollegeId(admin, userId, requestId);
 
   if (input.college_id && normalizeLiveQuizValue(input.college_id) !== normalizeLiveQuizValue(verifiedCollegeId)) {
-    throw new RequestError(403, 'Administrators can only create and manage quizzes for their own verified college.');
+    throw new RequestError(403, 'Administrators can only create and manage quizzes for their profile college.');
   }
 
   const audienceColleges = input.audience?.colleges || [];
@@ -2040,6 +2040,7 @@ async function deleteQuiz(
   if (readError) databaseError('read_quiz_before_delete', readError, 'The quiz could not be verified.');
   if (!quiz) throw new RequestError(404, 'The quiz was not found.');
   await requireCollegeAdmin(admin, userId, String(quiz.college_id));
+  if (quiz.created_by !== userId) throw new RequestError(403, 'Only the quiz owner can perform this operation.');
 
   const [{ count: participantCount, error: pError }, { count: attemptCount, error: aError }] = await Promise.all([
     admin.from('live_quiz_participants').select('id', { count: 'exact', head: true }).eq('quiz_id', quizId),
@@ -2573,6 +2574,7 @@ async function rehostQuiz(admin: AdminClient, userId: string, rawBody: unknown) 
   if (!rawQuiz) throw new RequestError(404, 'The quiz was not found.');
   await requireCollegeAdmin(admin, userId, String(rawQuiz.college_id));
   const quiz = rawQuiz;
+  if (quiz.created_by !== userId) throw new RequestError(403, 'Only the quiz owner can perform this operation.');
 
   const durationRaw = Number(body.attempt_duration_minutes ?? quiz.attempt_duration_minutes ?? 30);
   if (!Number.isInteger(durationRaw) || durationRaw < 1 || durationRaw > 300) {
@@ -3105,7 +3107,7 @@ async function extendQuizTime(
 }
 
 async function getStudentProfile(admin: AdminClient, userId: string): Promise<StudentProfileRow | null> {
-  let { data, error } = await admin.from('profiles')
+  let { data, error }: {data:StudentProfileRow|null;error:{code:string;message:string}|null} = await admin.from('profiles')
     .select('id, name, college_id, college_name, usn, department, year_of_study, branch, division, semester, academic_verified')
     .eq('id', userId)
     .maybeSingle();
@@ -3271,7 +3273,7 @@ async function joinQuiz(admin: AdminClient, userId: string, rawCode: unknown, ra
     throw new RequestError(403, 'Your academic profile is incomplete. An assigned USN is required to join quizzes.');
   }
   if (profile.academic_verified !== true) {
-    throw new RequestError(403, 'Your academic profile verification is pending approval from your college administrator. Once approved, you will be able to join live quizzes.');
+    throw new RequestError(403, 'Request enrollment from your quiz host before joining a live exam.');
   }
 
   const effectiveUsn = typeof rawUsn === 'string' && rawUsn.trim()
@@ -3363,7 +3365,7 @@ async function joinQuiz(admin: AdminClient, userId: string, rawCode: unknown, ra
       throw new RequestError(400, LIVE_QUIZ_MANDATORY_CODE_ERROR_MESSAGES.quizUnavailable);
     }
     if (error.message.includes('profile_pending_verification')) {
-      throw new RequestError(403, 'Your academic profile verification is pending approval from your college administrator. Once approved, you will be able to join live quizzes.');
+      throw new RequestError(403, 'Request enrollment from your quiz host before joining a live exam.');
     }
     if (error.message.includes('audience_ineligible') || error.message.includes('profile_incomplete_or_ineligible')) {
       throw new RequestError(403, LIVE_QUIZ_MANDATORY_CODE_ERROR_MESSAGES.outsideAudience);
@@ -3602,7 +3604,7 @@ async function loadAttemptPayload(
   const evaluatedQuestionIds: string[] = [];
   for (const saved of savedResponses || []) {
     if (Number.isInteger(saved.selected_option)) {
-      const optionIndexes = Array.isArray(optionOrder[saved.question_id]) ? optionOrder[saved.question_id] : [0, 1, 2, 3];
+      const optionIndexes = Array.isArray(optionOrder[saved.question_id]) ? optionOrder[saved.question_id] as number[] : [0, 1, 2, 3];
       const displayIndex = optionIndexes.indexOf(saved.selected_option);
       answers[saved.question_id] = displayIndex !== -1 ? displayIndex : saved.selected_option;
     }
@@ -3661,7 +3663,7 @@ async function loadAttemptPayload(
     for (const saved of savedResponses || []) {
       const key = keysById.get(saved.question_id);
       if (!key) continue;
-      const optionIndexes = Array.isArray(optionOrder[saved.question_id]) ? optionOrder[saved.question_id] : [0, 1, 2, 3];
+      const optionIndexes = Array.isArray(optionOrder[saved.question_id]) ? optionOrder[saved.question_id] as number[] : [0, 1, 2, 3];
       const displayCorrect = optionIndexes.indexOf(key.correct_option);
       const displaySelected = optionIndexes.indexOf(saved.selected_option);
       const qObj = questionsById.get(saved.question_id);
@@ -4306,7 +4308,7 @@ async function loadAttemptResponses(admin: AdminClient, attemptId: string) {
     }
 
     const selectedOriginalOption = Number.isInteger(response?.selected_option)
-      ? Number(response.selected_option)
+      ? Number(response?.selected_option)
       : null;
     const originalCorrectOption = Number(key.correct_option);
     const isCorrect = selectedOriginalOption !== null && selectedOriginalOption === originalCorrectOption;
@@ -4480,8 +4482,8 @@ async function getAdminQuizResults(admin: AdminClient, userId: string, quizId: s
     profiles.push(...(data || []));
   }
 
-  const attemptsByParticipant = new Map(attempts.map((attempt) => [attempt.participant_id, attempt]));
-  const resultsByParticipant = new Map(results.map((result) => [result.participant_id, result]));
+  const attemptsByParticipant = new Map<string,typeof attempts[number] & {original_score?:number;fullscreen_exit_count?:number;reopen_count?:number;permanently_submitted?:boolean}>(attempts.map((attempt) => [attempt.participant_id, attempt]));
+  const resultsByParticipant = new Map<string,typeof results[number] & {original_score?:number;penalty_marks?:number}>(results.map((result) => [result.participant_id, result]));
   const profilesByUser = new Map(profiles.map((profile) => [profile.id, profile]));
   const totalMarks = Number(quiz.total_marks);
   const rows = participants.map((participant) => {
@@ -4615,11 +4617,12 @@ async function getAdminResultResponses(
 async function releaseQuizResults(admin: AdminClient, userId: string, quizId: string) {
   const registeredCollegeId = await loadAdminCollegeId(admin, userId);
   const { data: quiz, error: quizError } = await admin.from('live_quizzes')
-    .select('id, college_id')
+    .select('id, college_id, created_by')
     .eq('id', quizId)
     .maybeSingle();
   if (quizError) databaseError('load_quiz_before_result_release', quizError, 'The quiz could not be verified.');
   if (!quiz) throw new RequestError(404, 'The quiz was not found.');
+  if (quiz.created_by !== userId) throw new RequestError(403, 'Only the quiz owner can perform this operation.');
   if (quiz.college_id !== registeredCollegeId) {
     throw new RequestError(403, 'You are not authorized to release results for another college.');
   }
@@ -4963,105 +4966,6 @@ async function getStudentResultDetail(admin: AdminClient, userId: string, rawQui
   return detail;
 }
 
-async function provisionStudentProfile(admin: AdminClient, userId: string, input: unknown) {
-  const parsed = parseLiveQuizStudentProvisionInput(input);
-  if (!parsed.ok) throw new RequestError(400, parsed.error);
-  const details = parsed.value;
-  await requireCollegeAdmin(admin, userId, details.college_id);
-
-  const { data: targetAuthUser } = await admin.auth.admin.getUserById(details.user_id);
-  if (targetAuthUser?.user?.app_metadata?.account_role === 'admin' || targetAuthUser?.user?.user_metadata?.role === 'admin' || Boolean(targetAuthUser?.user?.user_metadata?.admin_id)) {
-    throw new RequestError(400, 'Cannot provision a student profile for an administrator account.');
-  }
-  if (targetAuthUser?.user && targetAuthUser.user.app_metadata?.account_role !== 'student') {
-    await admin.auth.admin.updateUserById(details.user_id, {
-      app_metadata: {
-        ...targetAuthUser.user.app_metadata,
-        account_role: 'student',
-      },
-    });
-  }
-  if (false) {
-  }
-
-  const { data: college, error: collegeError } = await admin.from('colleges')
-    .select('id, name')
-    .eq('id', details.college_id)
-    .maybeSingle();
-  if (collegeError) databaseError('load_provisioning_college', collegeError, 'The selected college could not be verified.');
-  if (!college) throw new RequestError(400, 'The selected college is not available.');
-
-  const { data: existing, error: profileError } = await admin.from('profiles')
-    .select('id, name, email, college_id, college_name, avatar_url')
-    .eq('id', details.user_id)
-    .maybeSingle();
-  if (profileError) databaseError('load_profile_before_provisioning', profileError, 'The student profile could not be verified.');
-
-  if (existing?.college_id && existing.college_id !== details.college_id) {
-    await requireCollegeAdmin(admin, userId, existing.college_id);
-  }
-  if (
-    !existing?.college_id &&
-    existing?.college_name?.trim() &&
-    normalizeLiveQuizValue(existing.college_name) !== normalizeLiveQuizValue(college.name)
-  ) {
-    throw new RequestError(403, 'The existing college association does not match the authorized college.');
-  }
-
-  const academicFields = {
-    college_id: details.college_id,
-    college_name: college.name,
-    usn: details.usn,
-    department: details.department,
-    year_of_study: details.year_of_study,
-    branch: details.branch,
-    division: details.division,
-    semester: details.semester,
-    academic_verified: true,
-    updated_at: new Date().toISOString(),
-  };
-
-  let savedProfile: Record<string, unknown> | null = null;
-  if (existing) {
-    const { data, error } = await admin.from('profiles')
-      .update(academicFields)
-      .eq('id', details.user_id)
-      .select('id, college_id, college_name, usn, department, year_of_study, branch, division, semester, academic_verified')
-      .single();
-    if (error?.code === '23505') throw new RequestError(409, 'That USN is already assigned to a student at this college.');
-    if (error) databaseError('update_student_academic_profile', error, 'Student academic details could not be provisioned.');
-    savedProfile = data;
-  } else {
-    const { data: authData, error: authError } = await admin.auth.admin.getUserById(details.user_id);
-    if (authError || !authData.user) throw new RequestError(404, 'The authenticated student account was not found.');
-    const metadata = record(authData.user.user_metadata) || {};
-    const studentName = typeof metadata.full_name === 'string'
-      ? metadata.full_name
-      : typeof metadata.name === 'string'
-        ? metadata.name
-        : authData.user.email?.split('@')[0] || null;
-    const { data, error } = await admin.from('profiles')
-      .insert({
-        id: details.user_id,
-        name: studentName,
-        email: authData.user.email || null,
-        ...academicFields,
-      })
-      .select('id, college_id, college_name, usn, department, year_of_study, branch, division, semester')
-      .single();
-    if (error?.code === '23505') throw new RequestError(409, 'That USN is already assigned to a student at this college.');
-    if (error?.code === '23503') throw new RequestError(404, 'The authenticated student account was not found.');
-    if (error) databaseError('create_student_academic_profile', error, 'Student academic details could not be provisioned.');
-    savedProfile = data;
-  }
-
-  return { profile: savedProfile };
-}
-
-/* ========================================================================
-   Student Academic Request & Admin Approval Handlers
-   ======================================================================== */
-
 async function studentGetAcademicRequest(admin: AdminClient, userId: string) {
   const [requestRes, collegesRes] = await Promise.all([
     admin.from('live_quiz_student_requests')
@@ -5111,7 +5015,7 @@ async function studentSubmitAcademicRequest(admin: AdminClient, userId: string, 
 
   const { data: targetAuthUser, error: authError } = await admin.auth.admin.getUserById(userId);
   if (authError || !targetAuthUser?.user) throw new RequestError(404, 'User account not found.');
-  if (targetAuthUser.user.app_metadata?.account_role === 'admin' || targetAuthUser.user.user_metadata?.role === 'admin' || Boolean(targetAuthUser.user.user_metadata?.admin_id)) {
+  if (targetAuthUser.user.app_metadata?.account_role === 'admin') {
     throw new RequestError(403, 'Administrators cannot submit student academic requests.');
   }
 
@@ -5188,16 +5092,20 @@ async function studentSubmitAcademicRequest(admin: AdminClient, userId: string, 
   );
   const nowIso = new Date().toISOString();
 
-  const staleRequestIds = (existingRequests || [])
-    .filter((r: Record<string, any>) => r.college_id !== resolvedCollegeId && r.status !== 'approved')
-    .map((r: Record<string, any>) => r.id);
-  if (staleRequestIds.length > 0) {
-    await admin.from('live_quiz_student_requests').delete().in('id', staleRequestIds);
+  const hostId = typeof mergedBody.host_admin_id === 'string' ? normalizeAdminId(mergedBody.host_admin_id) : '';
+  if (!hostId) throw new RequestError(400, 'Enter your quiz host Admin ID.');
+  let hostUser: string;
+  {
+    const { data: host, error: hostError } = await admin.from('admin_accounts')
+      .select('user_id').eq('admin_id', hostId).eq('college_id', resolvedCollegeId).maybeSingle();
+    if (hostError || !host) throw new RequestError(400, 'Check the quiz host Admin ID and college.');
+    hostUser = host.user_id;
   }
 
   const { data, error } = await admin.from('live_quiz_student_requests')
     .upsert({
       user_id: userId,
+      host_user_id: hostUser,
       college_id: resolvedCollegeId,
       full_name: studentName,
       email: studentEmail,
@@ -5254,6 +5162,7 @@ async function adminListStudentRequests(admin: AdminClient, userId: string, body
 
   let query = admin.from('live_quiz_student_requests')
     .select('*')
+    .eq('host_user_id', userId)
     .eq('college_id', collegeId)
     .order('created_at', { ascending: false });
 
@@ -5290,6 +5199,9 @@ async function adminSetStudentCohortStatus(
   const { request_id, college_id, status: targetStatus, reason } = parsed.value;
   await requireCollegeAdmin(admin, userId, college_id);
 
+  const {data: assigned} = await admin.from('live_quiz_student_requests').select('id')
+    .eq('host_user_id',userId).eq('id',request_id).eq('college_id',college_id).maybeSingle();
+  if (!assigned) throw new RequestError(403,'Only the selected quiz host may review this request.');
   try {
     const { data: rpcData, error: rpcError } = await admin.rpc('set_student_cohort_approval_status', {
       p_request_id: request_id,
@@ -5311,163 +5223,9 @@ async function adminSetStudentCohortStatus(
       };
     }
   } catch {
-    // Fall back to direct database queries if migration is pending
+    throw new RequestError(503, 'Cohort enrollment service unavailable.');
   }
-
-  const { data: request, error: reqError } = await admin.from('live_quiz_student_requests')
-    .select('*')
-    .eq('id', request_id)
-    .eq('college_id', college_id)
-    .maybeSingle();
-  if (reqError) databaseError('load_student_request', reqError, 'Student request could not be loaded.');
-  if (!request) throw new RequestError(404, 'The academic request was not found.');
-
-  const prevStatus = request.status;
-  const nowIso = new Date().toISOString();
-
-  if (targetStatus === 'approved') {
-    await provisionStudentProfile(admin, userId, {
-      user_id: request.user_id,
-      college_id: request.college_id,
-      usn: request.usn,
-      department: request.department,
-      year_of_study: request.year_of_study,
-      branch: request.branch,
-      division: request.division,
-      semester: request.semester,
-    });
-
-    const { data: updated, error: updateError } = await admin.from('live_quiz_student_requests')
-      .update({
-        status: 'approved',
-        rejection_reason: null,
-        reviewed_by: userId,
-        reviewed_at: nowIso,
-        updated_at: nowIso,
-      })
-      .eq('id', request_id)
-      .select('*')
-      .single();
-    if (updateError) databaseError('update_student_request_status', updateError, 'Request status could not be updated.');
-
-    try {
-      await admin.from('live_quiz_student_request_audit_logs').insert({
-        request_id: request.id,
-        user_id: request.user_id,
-        college_id: request.college_id,
-        admin_id: userId,
-        previous_status: prevStatus,
-        new_status: 'approved',
-        reason: reason || null,
-        created_at: nowIso,
-      });
-    } catch {
-      // non-blocking if table is being migrated
-    }
-
-    return {
-      success: true,
-      approved: true,
-      rejected: false,
-      pending: false,
-      status: 'approved',
-      request: updated,
-    };
-  }
-
-  if (targetStatus === 'rejected') {
-    const { data: updated, error: updateError } = await admin.from('live_quiz_student_requests')
-      .update({
-        status: 'rejected',
-        rejection_reason: reason || 'Rejected by college administrator.',
-        reviewed_by: userId,
-        reviewed_at: nowIso,
-        updated_at: nowIso,
-      })
-      .eq('id', request_id)
-      .select('*')
-      .single();
-    if (updateError) databaseError('update_student_request_status', updateError, 'Request status could not be updated.');
-
-    try {
-      await admin.from('profiles').update({
-        academic_verified: false,
-        updated_at: nowIso,
-      }).eq('id', request.user_id);
-    } catch {
-      // ignore
-    }
-
-    try {
-      await admin.from('live_quiz_student_request_audit_logs').insert({
-        request_id: request.id,
-        user_id: request.user_id,
-        college_id: request.college_id,
-        admin_id: userId,
-        previous_status: prevStatus,
-        new_status: 'rejected',
-        reason: reason || 'Rejected by college administrator.',
-        created_at: nowIso,
-      });
-    } catch {
-      // non-blocking
-    }
-
-    return {
-      success: true,
-      approved: false,
-      rejected: true,
-      pending: false,
-      status: 'rejected',
-      request: updated,
-    };
-  }
-
-  const { data: updated, error: updateError } = await admin.from('live_quiz_student_requests')
-    .update({
-      status: 'pending',
-      rejection_reason: null,
-      reviewed_by: userId,
-      reviewed_at: nowIso,
-      updated_at: nowIso,
-    })
-    .eq('id', request_id)
-    .select('*')
-    .single();
-  if (updateError) databaseError('update_student_request_status', updateError, 'Request status could not be updated.');
-
-  try {
-    await admin.from('profiles').update({
-      academic_verified: false,
-      updated_at: nowIso,
-    }).eq('id', request.user_id);
-  } catch {
-    // ignore
-  }
-
-  try {
-    await admin.from('live_quiz_student_request_audit_logs').insert({
-      request_id: request.id,
-      user_id: request.user_id,
-      college_id: request.college_id,
-      admin_id: userId,
-      previous_status: prevStatus,
-      new_status: 'pending',
-      reason: reason || 'Moved to pending review by administrator.',
-      created_at: nowIso,
-    });
-  } catch {
-    // non-blocking
-  }
-
-  return {
-    success: true,
-    approved: false,
-    rejected: false,
-    pending: true,
-    status: 'pending',
-    request: updated,
-  };
+  throw new RequestError(403, 'Only the selected quiz host may review this request.');
 }
 
 async function adminApproveStudentRequest(admin: AdminClient, userId: string, body: unknown) {
@@ -5484,9 +5242,13 @@ async function adminListStudentRequestAuditLogs(admin: AdminClient, userId: stri
   const { request_id, college_id } = parsed.value;
   await requireCollegeAdmin(admin, userId, college_id);
 
+  const { data: assigned } = await admin.from('live_quiz_student_requests').select('id')
+    .eq('id', request_id).eq('college_id', college_id).eq('host_user_id', userId).maybeSingle();
+  if (!assigned) throw new RequestError(403, 'This enrollment request is not assigned to you.');
   const { data, error } = await admin.from('live_quiz_student_request_audit_logs')
     .select('*')
     .eq('request_id', request_id)
+    .eq('admin_id', userId)
     .order('created_at', { ascending: false });
 
   if (error) {
@@ -5507,6 +5269,7 @@ async function loadQuizForCollegeAdmin(admin: AdminClient, userId: string, quizI
   if (error) databaseError('load_quiz_for_college_admin', error, 'The quiz could not be verified.');
   if (!quiz) throw new RequestError(404, 'The quiz was not found.');
   await requireCollegeAdmin(admin, userId, quiz.college_id);
+  if (quiz.created_by !== userId) throw new RequestError(403, 'Only the quiz owner can perform this operation.');
   return quiz;
 }
 
@@ -5723,6 +5486,8 @@ async function adminSetReopenDecision(
     );
   }
 
+  const targetInc = (await loadIncidentsForAttempt(admin, attempt.id))[0];
+  const attemptDeadlineMs = Date.parse(attempt.deadline_at || '');
   const submissionCheckNow = Date.now();
   if (Number.isFinite(attemptDeadlineMs) && attemptDeadlineMs <= submissionCheckNow) {
     throw new RequestError(409, 'Your individual quiz attempt deadline has expired. The fullscreen exit reason can no longer be submitted.', 'ATTEMPT_DEADLINE_PASSED');
@@ -5734,6 +5499,16 @@ async function adminSetReopenDecision(
     }
   }
 
+  const preExistingPerm = await loadAuthoritativeReopenPermission(admin, attempt.id);
+  const isDecisionApproval = ['approved','granted'].includes(decision);
+  const isAlreadyRejected = preExistingPerm?.status === 'rejected' || targetInc?.status === 'rejected' || targetInc?.admin_decision === 'rejected';
+  if (isDecisionApproval && isAlreadyRejected) {
+    throw new RequestError(
+      409,
+      'This fullscreen exit request was already rejected and cannot be re-approved.',
+      'REOPEN_REJECTED_FINAL',
+    );
+  }
   let rpcSuccess = false;
   let rpcRowData: any = null;
   try {
@@ -5764,6 +5539,9 @@ async function adminSetReopenDecision(
       }
       if (error.message.includes('admin_not_authorized')) {
         throw new RequestError(403, 'You are not authorized to manage quiz attempts for this college.');
+      }
+      if (error.message.includes('REOPEN_REJECTED_FINAL') || error.message.includes('reopen_already_rejected') || error.message.includes('reopen_permission_rejected')) {
+        throw new RequestError(409, 'This fullscreen exit request was already rejected and cannot be re-approved.', 'REOPEN_REJECTED_FINAL');
       }
       if (error.message.includes('attempt_has_no_remaining_time')) {
         throw new RequestError(400, 'This attempt had no remaining time when auto-submitted and cannot be reopened.');
@@ -5797,6 +5575,13 @@ async function adminSetReopenDecision(
     throw new RequestError(
       409,
       'The one-time fullscreen violation and reopening opportunity for this attempt has already been used. Further reopening is not permitted.',
+    );
+  }
+  if (isDecisionApproval && (existingPerm?.status === 'rejected' || targetInc?.status === 'rejected' || targetInc?.admin_decision === 'rejected')) {
+    throw new RequestError(
+      409,
+      'This fullscreen exit request was already rejected and cannot be re-approved.',
+      'REOPEN_REJECTED_FINAL',
     );
   }
 
@@ -6491,11 +6276,14 @@ async function listSecurityAuditLogs(admin: AdminClient, userId: string, quizId:
   return { audit_logs: data || [] };
 }
 
-async function listAdminFullscreenEventHistory(admin: AdminClient, collegeIds: string[]) {
-  if (!collegeIds.length) return { events: [] };
+async function listAdminFullscreenEventHistory(admin: AdminClient, collegeIds: string[], userId: string) {
+  const { data: owned, error: ownershipError } = await admin.from('live_quizzes').select('id').eq('created_by', userId);
+  if (ownershipError) throw new RequestError(500, 'Quiz ownership lookup failed.');
+  if (!owned?.length) return { events: [] };
   const { data, error } = await admin.from('live_quiz_security_audit_logs')
     .select('*')
     .in('college_id', collegeIds)
+    .in('quiz_id', owned.map(row => row.id))
     .in('event_type', [
       'fullscreen_entered',
       'fullscreen_exit_detected',
@@ -6525,7 +6313,7 @@ async function adminUpdateProfile(
 ): Promise<AdminUpdateProfileOutput> {
   const { data: authUser, error: authError } = await admin.auth.admin.getUserById(callerId);
   if (authError || !authUser.user) throw new RequestError(401, 'Authenticated user not found.');
-  if (authUser.user.app_metadata?.account_role === 'student' || authUser.user.user_metadata?.role === 'student') {
+  if (authUser.user.app_metadata?.account_role === 'student') {
     throw new RequestError(403, 'This account is registered as a student. Please use Student Login.');
   }
 
@@ -6701,6 +6489,7 @@ Deno.serve(async (request) => {
 
     const { data: auth, error: authError } = await admin.auth.getUser(token);
     if (authError || !auth?.user) return response(request, { error: 'Your session is invalid. Sign in again.' }, 401);
+    if (!auth.user.email_confirmed_at) throw new RequestError(403, 'Email Not Verified');
     currentUserId = auth.user.id;
 
     const accountRole = auth.user.app_metadata?.account_role;
@@ -6755,7 +6544,7 @@ Deno.serve(async (request) => {
       );
     }
 
-    const isAdminAction = !isStudentAction && action !== LIVE_QUIZ_ARENA_ACTIONS.provisionStudentProfile;
+    const isAdminAction = !isStudentAction;
     if (isAdminAction && accountRole !== 'admin') {
       throw new RequestError(403, 'A verified Admin account is required for this operation.');
     }
@@ -6842,7 +6631,7 @@ Deno.serve(async (request) => {
       return response(request, await studentSubmitAcademicRequest(admin, auth.user.id, body));
     }
     if (action === LIVE_QUIZ_ARENA_ACTIONS.provisionStudentProfile) {
-      return response(request, await provisionStudentProfile(admin, auth.user.id, body.student));
+      throw new RequestError(403, 'Use the student-initiated enrollment request.');
     }
     if (action === LIVE_QUIZ_ARENA_ACTIONS.studentCheckReopen) {
       return response(request, await studentCheckReopen(admin, auth.user.id, body.attempt_id));
@@ -6908,7 +6697,7 @@ Deno.serve(async (request) => {
       const adminCollegeId = await loadAdminCollegeId(admin, auth.user.id);
       const requestedCollegeId = typeof body.college_id === 'string' ? body.college_id.trim() : '';
       if (requestedCollegeId && normalizeLiveQuizValue(requestedCollegeId) !== normalizeLiveQuizValue(adminCollegeId)) {
-        throw new RequestError(403, 'Administrators can only view audience options for their own verified college.');
+        throw new RequestError(403, 'Administrators can only view audience options for their profile college.');
       }
       return response(request, await audienceOptions(admin, adminCollegeId));
     }
@@ -7060,7 +6849,7 @@ Deno.serve(async (request) => {
       }));
     }
     if (action === LIVE_QUIZ_ARENA_ACTIONS.adminFullscreenEventHistory) {
-      return response(request, await listAdminFullscreenEventHistory(admin, collegeIds));
+      return response(request, await listAdminFullscreenEventHistory(admin, collegeIds, auth.user.id));
     }
     if (action === LIVE_QUIZ_ARENA_ACTIONS.adminReviewFullscreenIncident) {
       return response(request, await adminReviewFullscreenIncident(admin, auth.user.id, body));
@@ -7114,7 +6903,6 @@ Deno.serve(async (request) => {
     }
     const isAdminAuthAction = currentAction && [
       LIVE_QUIZ_ARENA_ACTIONS.adminChangeSecret,
-      LIVE_QUIZ_ARENA_ACTIONS.adminVerifySecret,
       LIVE_QUIZ_ARENA_ACTIONS.adminGetSecretStatus,
       LIVE_QUIZ_ARENA_ACTIONS.adminGetSecretOptions,
       LIVE_QUIZ_ARENA_ACTIONS.adminSelectSecret,

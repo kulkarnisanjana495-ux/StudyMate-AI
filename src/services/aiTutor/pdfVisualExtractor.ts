@@ -1,3 +1,4 @@
+import {captionKey} from '../../../supabase/functions/_shared/aiTutorFigureEvidence';
 import type * as PdfJsNamespace from 'pdfjs-dist';
 import {
   clusterVisualBoundingBoxes,
@@ -25,8 +26,7 @@ export interface PdfVisualExtractionResult {
   visuals: ExtractedPdfVisualBlob[];
 }
 
-const MAX_SCAN_PAGES = 250;
-const MAX_UPLOADED_VISUALS = 90;
+type VisualBatch = (items:ExtractedPdfVisualBlob[])=>Promise<void>;
 const SCANNED_PAGE_TEXT_LIMIT = 25;
 
 type Matrix6 = [number, number, number, number, number, number];
@@ -207,6 +207,7 @@ function inferInitialVisualType(caption: string, hasRaster: boolean, isScannedPa
 export async function extractPdfVisualAssets(
   file: File,
   onProgress?: (status: string) => void,
+  onBatch?: VisualBatch,
 ): Promise<PdfVisualExtractionResult> {
   if (typeof document === 'undefined') {
     return { pageCount: 0, scannedPages: 0, visuals: [] };
@@ -230,21 +231,23 @@ export async function extractPdfVisualAssets(
     }).promise;
 
     const totalPages = pdf.numPages;
-    const scanLimit = Math.min(totalPages, MAX_SCAN_PAGES);
+    const scanLimit = totalPages;
     const visuals: ExtractedPdfVisualBlob[] = [];
     let scannedPages = 0;
 
     for (let pageNumber = 1; pageNumber <= scanLimit; pageNumber += 1) {
-      if (visuals.length >= MAX_UPLOADED_VISUALS) break;
+
       if (onProgress && (pageNumber === 1 || pageNumber % 5 === 0)) {
         onProgress(`Scanning page ${pageNumber} of ${totalPages} for text and diagrams...`);
       }
 
-      const page = await pdf.getPage(pageNumber);
+      let page: PdfJsNamespace.PDFPageProxy | undefined;
+      try {
+      page = await pdf.getPage(pageNumber);
       const baseViewport = page.getViewport({ scale: 1 });
       const [textContent, operatorList] = await Promise.all([
-        page.getTextContent(),
-        page.getOperatorList(),
+        page.getTextContent().catch(()=>({items:[]})),
+        page.getOperatorList().catch(()=>({fnArray:[],argsArray:[]})),
       ]);
 
       const textItems = textContent.items
@@ -278,7 +281,9 @@ export async function extractPdfVisualAssets(
         (fullTextChars < 90 && hasLargeRasterRegion);
       if (isScannedPage) scannedPages += 1;
 
-      const regionsToCapture = isScannedPage
+      const pageCaption=textItems.find(item=>/^fig(?:ure)?\.?\s*\d/i.test(item.text.trim()))?.text;
+      const sharedCaption = clustered.length>1 && textItems.filter(item=>/^fig(?:ure)?\.?\s*\d/i.test(item.text.trim())).length===1;
+      const regionsToCapture = isScannedPage || sharedCaption || (!clustered.length && pageCaption)
         ? [{
             x: 0,
             y: 0,
@@ -291,7 +296,7 @@ export async function extractPdfVisualAssets(
 
       if (regionsToCapture.length === 0) continue;
 
-      const renderScale = Math.min(2, Math.max(1.35, 1320 / Math.max(1, baseViewport.width)));
+      const renderScale = Math.min(2, 2800/Math.max(baseViewport.width,baseViewport.height), Math.max(1.35, 1320 / Math.max(1, baseViewport.width)));
       const renderViewport = page.getViewport({ scale: renderScale });
       const pageCanvas = document.createElement('canvas');
       pageCanvas.width = Math.max(1, Math.round(renderViewport.width));
@@ -309,7 +314,7 @@ export async function extractPdfVisualAssets(
 
       let pageVisualIndex = 0;
       for (const region of regionsToCapture) {
-        if (visuals.length >= MAX_UPLOADED_VISUALS) break;
+
 
         const padX = isScannedPage ? 0 : 18;
         const padTop = isScannedPage ? 0 : 16;
@@ -333,7 +338,7 @@ export async function extractPdfVisualAssets(
         cropCtx.fillRect(0, 0, cropWidth, cropHeight);
         cropCtx.drawImage(pageCanvas, sx, sy, cropWidth, cropHeight, 0, 0, cropWidth, cropHeight);
 
-        const blob = await canvasToPngBlob(cropCanvas);
+        const blob = await canvasToPngBlob(cropCanvas).catch(()=>null);
         cropCanvas.width = 0;
         cropCanvas.height = 0;
         if (!blob || blob.size < 256) continue;
@@ -341,7 +346,9 @@ export async function extractPdfVisualAssets(
         pageVisualIndex += 1;
         const caption = isScannedPage
           ? `Scanned Page ${pageNumber}`
-          : findCaptionForRegion(textItems, region, baseViewport.height);
+          : findCaptionForRegion(textItems, region, baseViewport.height) || (regionsToCapture.length===1 ? pageCaption : '') ||
+            textItems.filter(t=>t.x>=region.x && t.x<=region.x+region.width && t.y>=region.y && t.y<=region.y+region.height)
+              .map(t=>t.text).join(' ').slice(0,200);
 
         visuals.push({
           page_number: pageNumber,
@@ -361,9 +368,22 @@ export async function extractPdfVisualAssets(
         });
       }
 
+      if (!pageVisualIndex && (pageCaption || isScannedPage)) {
+        const blob=await canvasToPngBlob(pageCanvas);
+        if(blob && blob.size>=256) visuals.push({page_number:pageNumber,visual_index:1,mime_type:'image/png',
+          blob,width:pageCanvas.width,height:pageCanvas.height,visual_type:isScannedPage?'scanned_page':'diagram',
+          caption:pageCaption||'Scanned page '+pageNumber,bbox:{x:0,y:0,width:1,height:1}});
+      }
       pageCanvas.width = 0;
       pageCanvas.height = 0;
+      } catch {
+        onProgress?.('Figure extraction unavailable on page '+pageNumber+'. Continuing with the next page.');
+      } finally {
+        page?.cleanup();
+      }
+      if(onBatch && visuals.length>=6) await onBatch(visuals.splice(0));
     }
+    if(onBatch && visuals.length) await onBatch(visuals.splice(0));
 
     return { pageCount: totalPages, scannedPages, visuals };
   } catch (error) {
@@ -377,13 +397,118 @@ export async function extractPdfVisualAssets(
 export async function extractPdfVisualAssetsFromBuffer(
   buffer: ArrayBuffer | Uint8Array,
   onProgress?: (status: string) => void,
+  onBatch?: VisualBatch,
 ): Promise<PdfVisualExtractionResult> {
   if (typeof File !== 'undefined') {
     const u8 = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
     const copy = new Uint8Array(u8.byteLength);
     copy.set(u8);
     const virtualFile = new File([copy.buffer], 'document.pdf', { type: 'application/pdf' });
-    return extractPdfVisualAssets(virtualFile, onProgress);
+    return extractPdfVisualAssets(virtualFile, onProgress, onBatch);
   }
   return { pageCount: 0, scannedPages: 0, visuals: [] };
+}
+
+// Recover a missing private crop using its recorded page coordinates, never JPEG stream order.
+export async function recoverPdfRegion(file:Blob,pageNumber:number,box?:TutorVisualBoundingBox|null) {
+  const pdfjs=await import('pdfjs-dist');
+  pdfjs.GlobalWorkerOptions.workerSrc=(await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;
+  const pdf=await pdfjs.getDocument({data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false}).promise;
+  try {
+    const page=await pdf.getPage(pageNumber);
+    const base=page.getViewport({scale:1});
+    const viewport=page.getViewport({scale:Math.min(2,2800/Math.max(base.width,base.height))});
+    const canvas=document.createElement('canvas');
+    const x=box?Math.max(0,box.x*viewport.width-36):0;
+    const y=box?Math.max(0,box.y*viewport.height-36):0;
+    canvas.width=Math.min(viewport.width-x,(box?.width??1)*viewport.width+72);
+    canvas.height=Math.min(viewport.height-y,(box?.height??1)*viewport.height+92);
+    const ctx=canvas.getContext('2d');
+    if(!ctx || canvas.width<40 || canvas.height<40) throw Error();
+    await page.render({canvasContext:ctx,viewport,transform:[1,0,0,1,-x,-y]}).promise;
+    return canvas.toDataURL('image/png');
+  } finally {await pdf.destroy()}
+}
+
+export async function openTutorPdf(url:string) {
+  const pdfjs=await import('pdfjs-dist');
+  pdfjs.GlobalWorkerOptions.workerSrc=(await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;
+  return pdfjs.getDocument({url,useSystemFonts:true,isEvalSupported:false}).promise;
+}
+
+export async function paintTutorPage(page:PdfJsNamespace.PDFPageProxy,canvas:HTMLCanvasElement,scale:number) {
+  const viewport=page.getViewport({scale});
+  const context=canvas.getContext('2d',{alpha:false});
+  if(!context)throw Error('Canvas unavailable');
+  canvas.width=Math.ceil(viewport.width);
+  canvas.height=Math.ceil(viewport.height);
+  context.fillStyle='#fff';
+  context.fillRect(0,0,canvas.width,canvas.height);
+  await page.render({canvasContext:context,viewport}).promise;
+  return context;
+}
+
+type PageFigure={url:string;wholePage:boolean};
+const rendering=new Map<string,Promise<PageFigure>>();
+
+export function renderEvidenceFigure(url:string,pageNumber:number,caption:string) {
+  const key=JSON.stringify([url,pageNumber,caption]);
+  const existing=rendering.get(key);
+  if(existing)return existing;
+  const job=renderFromPage(url,pageNumber,caption).catch(error=>{rendering.delete(key);throw error});
+  if(rendering.size>=4)rendering.delete(rendering.keys().next().value!);
+  rendering.set(key,job);
+  return job;
+}
+
+async function renderFromPage(url:string,pageNumber:number,caption:string):Promise<PageFigure> {
+  const doc=await openTutorPdf(url);
+  try {
+    if(!Number.isInteger(pageNumber)||pageNumber<1||pageNumber>doc.numPages)throw Error('Missing PDF page');
+    const page=await doc.getPage(pageNumber);
+    const viewport=page.getViewport({scale:1});
+    const scale=Math.min(2.5,3000/Math.max(viewport.width,viewport.height));
+    const canvas=document.createElement('canvas');
+    const ctx=await paintTutorPage(page,canvas,scale);
+    const content=await page.getTextContent().catch(()=>null);
+    const items=(content?.items||[]).flatMap(item=>{
+      if(!('str' in item)||!item.str.trim())return [];
+      const [x,y]=viewport.convertToViewportPoint(item.transform[4],item.transform[5]);
+      return [{x,y:y-item.height,width:item.width,height:item.height,text:item.str}];
+    });
+    const key=captionKey(caption);
+    const anchor=items.find(t=>{
+      const label=captionKey(t.text);
+      return label.length>5 && (label.includes(key)||key.startsWith(label)||key.endsWith(label));
+    });
+    if(anchor){
+      const pdfjs=await import('pdfjs-dist');
+      const ops=await page.getOperatorList().catch(()=>null);
+      const regions=ops ? clusterVisualBoundingBoxes(collectRawVisualBoxes(ops,viewport.transform as Matrix6,pdfjs.OPS),viewport.width,viewport.height):[];
+      const near=regions.filter(r=>r.y+r.height<=anchor.y+12 && r.y+r.height>=anchor.y-viewport.height*.15 &&
+        r.x<=anchor.x+anchor.width+20 && r.x+r.width>=anchor.x-20);
+      const captions=items.filter(item=>/^fig(?:ure)?[.:\s]/i.test(item.text.trim()));
+      if(captions.length<=1 && near.length===1 && regions.length===1 && near[0].width>80 && near[0].height>55){
+        const r=near[0];
+        const x=Math.max(0,Math.min(r.x,anchor.x)-36)*scale;
+        const y=Math.max(0,r.y-40)*scale;
+        const crop=document.createElement('canvas');
+        crop.width=Math.min(canvas.width-x,(Math.max(r.x+r.width,anchor.x+anchor.width)+36)*scale-x);
+        crop.height=Math.min(canvas.height-y,(anchor.y+anchor.height+18)*scale-y);
+        const target=crop.getContext('2d');
+        if(target && crop.width>100 && crop.height>100){
+          target.drawImage(canvas,-x,-y);
+          const pixels=target.getImageData(0,0,crop.width,Math.floor(crop.height*.7)).data;
+          if(pixels.some((v,i)=>i%4===0 && v<150))return {url:crop.toDataURL(),wholePage:false};
+        }
+      }
+      // Multiple nearby figures or uncertain boundaries: keep the original page and mark the caption.
+      ctx.strokeStyle='#d97706';
+      ctx.lineWidth=3;
+      ctx.strokeRect((anchor.x-4)*scale,(anchor.y-4)*scale,(anchor.width+8)*scale,(anchor.height+8)*scale);
+    }
+    const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+    if(!pixels.some((v,i)=>i%4===0&&v<180))throw Error('Empty PDF page');
+    return {url:canvas.toDataURL(),wholePage:true};
+  } finally {await doc.destroy()}
 }

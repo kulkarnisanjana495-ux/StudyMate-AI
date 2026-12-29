@@ -1184,3 +1184,28 @@ export function computeDiagramGeometry(spec: StructuredTutorDiagramSpec): Comput
     edges: spec.edges,
   };
 }
+
+// Compute ordered tree positions from topology. Never trust model-provided SVG or coordinates.
+export function searchTreeLayout(spec: Pick<StructuredTutorDiagramSpec,'nodes'|'edges'>) {
+  const {nodes,edges}=spec;
+  if(nodes.length<2 || nodes.length>64 || edges.length!==nodes.length-1)return null;
+  const keys=new Map(nodes.map(n=>[n.id,Number(n.label)]));
+  if(keys.size!==nodes.length || nodes.some(n=>!/^[-+]?\d{1,9}$/.test(n.label)))return null;
+  const roots=nodes.filter(n=>!edges.some(e=>e.to===n.id));
+  if(roots.length!==1)return null;
+  const seen=new Set<string>();
+  const positions=new Map<string,{x:number;y:number;key:number}>();
+  function visit(id:string,low:number,high:number,level:number):boolean {
+    const key=keys.get(id);
+    if(key===undefined || seen.has(id) || key<=low || key>=high)return false;
+    seen.add(id);
+    const children=edges.filter(e=>e.from===id);
+    const left=children.filter(e=>keys.get(e.to)!<key);
+    const right=children.filter(e=>keys.get(e.to)!>key);
+    if(left.length>1 || right.length>1 || left.length+right.length!==children.length)return false;
+    if(left.length && (/\bright\b/i.test(left[0].label)||!visit(left[0].to,low,key,level+1)))return false;
+    positions.set(id,{key,x:64+positions.size*120,y:48+level*96});
+    return !right.length || (!/\bleft\b/i.test(right[0].label)&&visit(right[0].to,key,high,level+1));
+  }
+  return visit(roots[0].id,-Infinity,Infinity,0) && seen.size===nodes.length ? positions : null;
+}

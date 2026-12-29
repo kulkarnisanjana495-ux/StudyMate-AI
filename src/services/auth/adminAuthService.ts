@@ -79,13 +79,16 @@ export async function beginAdminAccountRegistration(input: {
 }): Promise<{ registration_token: string }> {
   return invokeAdminAuth('begin_registration', input);
 }
-export async function completeAdminAccountRegistration(): Promise<{
+export async function completeAdminAccountRegistration(registrationToken?: string): Promise<{
   registered: true;
   secret_configured: boolean;
   registration_source: 'legacy_membership' | 'admin_signup';
   college_id: string | null;
 }> {
-  return invokeAdminAuth('complete_registration');
+  const result = await invokeAdminAuth<{registered: true; secret_configured: boolean; registration_source: 'legacy_membership' | 'admin_signup'; college_id: string | null}>('complete_registration', {registration_token: registrationToken});
+  const {data, error} = await supabase.auth.refreshSession();
+  if (error || data.user?.app_metadata?.account_role !== 'admin') throw new Error('Please sign in again to refresh administrator access.');
+  return result;
 }
 
 export async function verifyAdminAccountSession(): Promise<{ authorized: true; user_id: string }> {

@@ -17,7 +17,7 @@ import {
 import { useAuth } from '../hooks/useAuth';
 import { updateProfile, uploadAvatar } from '../services/profile/profileService';
 import { updatePassword } from '../services/auth/authService';
-import { submitStudentAcademicRequest } from '../services/liveQuizArena/liveQuizArenaService';
+
 import { findCollegeByName } from '../services/college/collegeService';
 import { isProfileComplete } from '../types/profile';
 import {
@@ -122,7 +122,6 @@ export const CompleteProfilePage: React.FC = () => {
 
   const provider = user?.app_metadata?.provider || 'oauth';
   const isEmailUser = provider === 'email';
-  const isOAuthUser = !isEmailUser;
 
   const handleYearChange = (newYear: string) => {
     setYearOfStudy(newYear);
@@ -219,11 +218,9 @@ export const CompleteProfilePage: React.FC = () => {
     }
 
     // Password validation for OAuth users or if user entered a new password
-    const hasExistingPassword = isEmailUser;
-    const requiresPassword = isOAuthUser && !hasExistingPassword;
     const hasEnteredPassword = Boolean(password || confirmPassword);
 
-    if (requiresPassword || hasEnteredPassword) {
+    if (hasEnteredPassword) {
       if (!password) {
         setFeedback({
           type: 'error',
@@ -253,8 +250,8 @@ export const CompleteProfilePage: React.FC = () => {
       setSaving(true);
       setFeedback(null);
 
-      // 1. If password is required or was updated, set it via Supabase Auth
-      if (requiresPassword || hasEnteredPassword) {
+      // 1. If a password was entered, set it via Supabase Auth
+      if (hasEnteredPassword) {
         await updatePassword(password);
       }
 
@@ -275,24 +272,6 @@ export const CompleteProfilePage: React.FC = () => {
         usn: usn.trim().toUpperCase(),
         division: division.trim().toUpperCase(),
       });
-
-      // 3. Submit academic request for administrator verification when complete Live Quiz cohort details are supplied
-      const cleanDept = department.trim();
-      const cleanUsn = usn.trim().toUpperCase();
-      const cleanDiv = division.trim().toUpperCase();
-      if (resolvedCollegeId && cleanDept && cleanUsn && cleanDiv) {
-        await submitStudentAcademicRequest({
-          college_id: resolvedCollegeId,
-          college_name: collegeName.trim(),
-          full_name: name.trim(),
-          usn: cleanUsn,
-          department: cleanDept,
-          year_of_study: yearOfStudy,
-          branch: cleanDept,
-          division: cleanDiv,
-          semester,
-        });
-      }
 
       await refreshProfile();
 
@@ -571,7 +550,7 @@ export const CompleteProfilePage: React.FC = () => {
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
               {isEmailUser
                 ? 'You already set a password during registration. You may enter a new password below, or leave blank to keep your current password.'
-                : 'Set a password for your StudyMate account so you can also sign in directly using your email address anytime.'}
+                : 'Optionally set a password for your StudyMate account so you can also sign in directly using your email address anytime.'}
             </p>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -581,7 +560,7 @@ export const CompleteProfilePage: React.FC = () => {
                   htmlFor="complete-profile-password"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                 >
-                  Password {isOAuthUser && <span className="text-rose-500">*</span>}
+                  Password (optional)
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -593,7 +572,6 @@ export const CompleteProfilePage: React.FC = () => {
                     placeholder="Enter your password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    required={isOAuthUser}
                     minLength={6}
                     className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 text-sm py-2.5 pl-10 pr-10 focus:outline-none focus:ring-2 focus:border-indigo-500 focus:ring-indigo-500/20 transition-colors"
                   />
@@ -614,7 +592,7 @@ export const CompleteProfilePage: React.FC = () => {
                   htmlFor="complete-profile-confirm-password"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                 >
-                  Confirm Password {isOAuthUser && <span className="text-rose-500">*</span>}
+                  Confirm Password (optional)
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -626,7 +604,6 @@ export const CompleteProfilePage: React.FC = () => {
                     placeholder="Re-enter your password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    required={isOAuthUser}
                     minLength={6}
                     className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 text-sm py-2.5 pl-10 pr-10 focus:outline-none focus:ring-2 focus:border-indigo-500 focus:ring-indigo-500/20 transition-colors"
                   />

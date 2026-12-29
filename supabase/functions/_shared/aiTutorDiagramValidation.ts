@@ -1,3 +1,4 @@
+import {scientificTerms} from './aiTutorSpatial.ts';
 import type {
   StructuredDiagramCircuitId,
   StructuredDiagramEdge,
@@ -78,9 +79,11 @@ export interface DiagramValidationIssue {
     | 'architecture_bypass'
     | 'er_missing_relationship'
     | 'cycle_order'
+    | 'missing_essential_component'
     | 'explanation_missing_component'
     | 'explanation_missing_edge'
     | 'explanation_contradiction'
+    | 'supplementary_detail'
     | 'unsupported_diagram_element'
     | 'sequence_mismatch'
     | 'uncertain_connection';
@@ -167,7 +170,9 @@ export function understandDiagramRequest(
   const combined = `${question} ${contextText}`.toLowerCase();
 
   let diagramType: StructuredDiagramType = 'process';
-  if (/\b(?:flowchart|flow\s*chart|algorithm|binary\s+search|bubble\s+sort|sorting|linear\s+search|recursion|decision\s+tree)\b/.test(combined)) {
+  if (/\b(?:binary search tree|bst)\b/i.test(question) && !/flow\s*chart/i.test(question)) {
+    diagramType = 'concept';
+  } else if (/\b(?:flowchart|flow\s*chart|algorithm|binary\s+search|bubble\s+sort|sorting|linear\s+search|recursion|decision\s+tree)\b/.test(combined)) {
     diagramType = 'flowchart';
   } else if (/\b(?:er\s+diagram|entity[- ]relationship|cardinality|foreign\s+key|primary\s+key|schema)\b/.test(combined)) {
     diagramType = 'er_diagram';
@@ -202,7 +207,7 @@ export function understandDiagramRequest(
     domain = 'database_er';
   } else if (/\b(?:uml|class\s+diagram|sequence\s+diagram|use\s+case|state\s+machine|sdlc|software\s+development\s+life\s*cycle)\b/.test(combined)) {
     domain = 'uml_software';
-  } else if (diagramType === 'flowchart' || /\b(?:binary\s+search|bubble\s+sort|algorithm|flowchart|pseudocode)\b/.test(combined)) {
+  } else if (diagramType === 'flowchart' || (diagramType !== 'concept' && /\b(?:binary\s+search|bubble\s+sort|algorithm|flowchart|pseudocode)\b/.test(combined))) {
     domain = 'algorithms_flowchart';
   } else if (diagramType === 'biological') {
     domain = 'biology_anatomy';
@@ -665,6 +670,7 @@ export function isTermSemanticallyCoveredByDiagram(
   term: string,
   spec: Pick<StructuredTutorDiagramSpec, 'nodes' | 'edges'>,
 ): boolean {
+  if (spec.nodes.some(n=>scientificTerms(n.label)===scientificTerms(term))) return true;
   if (findMatchingNodeByProseTerm(term, spec.nodes)) return true;
 
   const norm = normalizeMatchText(term);
@@ -1361,6 +1367,15 @@ export function validateAndRepairDiagram(
             from: node.id,
           });
         } else if (outgoing.some((e) => !e.label.trim())) {
+          // A binary predicate with one explicit truth value has a unique complement.
+          const named=outgoing.find(e=>e.label.trim());
+          const complement=new Map([['yes','No'],['no','Yes'],['true','False'],['false','True']]);
+          const other=named&&complement.get(named.label.trim().toLowerCase());
+          if(other&&outgoing.length===2&&outgoing[0].to!==outgoing[1].to&&/\?$/.test(node.label)){
+            edges=edges.map(e=>e.from===node.id&&!e.label.trim()?{...e,label:other}:e);
+            fixesApplied.push('Restored complementary decision label');
+            continue;
+          }
           issues.push({
             code: 'decision_missing_labels',
             severity: 'error',
@@ -1389,7 +1404,7 @@ export function validateAndRepairDiagram(
   }
 
   // 6. Isolated node check
-  if (edges.length > 0) {
+  if ((rawSpec.diagram_type !== 'biological' || analysis.diagramType !== 'biological') && edges.length > 0) {
     const connectedIds = new Set<string>();
     for (const e of edges) {
       connectedIds.add(e.from);
@@ -1402,6 +1417,19 @@ export function validateAndRepairDiagram(
         message: `Component "${iso.label}" has no explicit edges in the diagram.`,
       });
       uncertainties.push(`No verified edge was provided for "${iso.label}".`);
+    }
+  }
+
+  // A pair of disconnected subgraphs can have no isolated vertices.
+  if (rawSpec.diagram_type==='flowchart' || analysis.diagramType==='flowchart') {
+    const start=nodes.find(n=>semanticsMap.get(n.id)?.category==='start_entry') ??
+      nodes.find(n=>!edges.some(e=>e.to===n.id));
+    if(start){
+      const reachable=new Set([start.id]);
+      for(const id of reachable)for(const edge of edges)if(edge.from===id)reachable.add(edge.to);
+      if(nodes.some(n=>!reachable.has(n.id)))issues.push({
+        code:'flowchart_branching',severity:'error',message:'Every flowchart step must be reachable from its entry.'
+      });
     }
   }
 

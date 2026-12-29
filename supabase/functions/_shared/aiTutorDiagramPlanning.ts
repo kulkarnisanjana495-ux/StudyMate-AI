@@ -88,6 +88,8 @@ export interface IndependentValidationChecklist {
 export interface IndependentDiagramValidationReport {
   passed: boolean;
   criticalErrors: DiagramValidationIssue[];
+  recoverableErrors: DiagramValidationIssue[];
+  missingSupplementary: string[];
   warnings: DiagramValidationIssue[];
   revisionGuidance: string[];
   checklist: IndependentValidationChecklist;
@@ -323,7 +325,7 @@ export function buildDiagramPlanningPromptComponents(input: {
     .join('\n\n');
 
   const answerContract =
-    'The COMPLETE final written answer below is the AUTHORITATIVE SOURCE OF TRUTH. Plan ONLY elements, roles, stages, branches, and connections supported by the written answer (and supplied PDF context). ' +
+    'Use the question and supplied sources to identify essentials. Respect the answer without requiring identical detail. Give relevant supplementary components a concrete role and relationship. Use labels_annotations for decoration. ' +
     'Return STRICT JSON matching the tutor_diagram_plan schema: ' +
     '{"question_intent":string,"diagram_type":string,"main_concept":string,' +
     '"essential_components":[{"id":string,"label":string,"element_type":"component"|"process"|"decision"|"input"|"output"|"concept"|"annotation","role_in_answer":string,"role":"essential","subsystem":string}],' +
@@ -369,7 +371,7 @@ export function buildDiagramPlanningPrompt(input: {
     parts.answerContract,
     `Student Question: ${input.question}`,
     input.writtenAnswer
-      ? `Complete Final Written Answer (AUTHORITATIVE SOURCE OF TRUTH):\n${input.writtenAnswer}`
+      ? `Complete Final Written Answer (consistency context):\n${input.writtenAnswer}`
       : '',
     input.hasPdf && input.excerpts ? `PDF Excerpts:\n${input.excerpts}` : '',
   ]
@@ -670,15 +672,22 @@ export function synthesizeDiagramPlanFromContext(input: {
 }
 
 const NON_ENTITY_HEADING_PREFIX_REGEX =
-  /^(?:diagram|explanation|working(?:\s+(?:principle|of|steps))?|components(?:\s*(?:&|and)\s*construction)?|introduction|overview|summary|conclusion|note|references|key\s+(?:steps|takeaways|points)|source|example|principle|stages|advantages|disadvantages|flowchart(?:\s+for)?|block\s+diagram(?:\s+of)?|construction|operation|step\s*\d+|phase\s*\d+|layer|component|stage|function|description|parameter|aspect|ai-generated\s+illustration.*|(?:[a-z]+\s+(?:and|&|\/)\s+)*[a-z-]+\s+(?:circuit|subsystem|system|conversion|path|flow|input|output|stages?))$/i;
+  /^(?:definition|purpose|objective|main components|key components|parts and functions|construction and working|working mechanism|technical description|applications?|diagram|explanation|working(?:\s+(?:principle|of|steps))?|components(?:\s*(?:&|and)\s*construction)?|introduction|overview|summary|conclusion|note|references|key\s+(?:steps|takeaways|points)|source|example|principle|stages|advantages|disadvantages|flowchart(?:\s+for)?|block\s+diagram(?:\s+of)?|construction|operation|step\s*\d+|phase\s*\d+|layer|component|stage|function|description|parameter|aspect|ai-generated\s+illustration.*|(?:[a-z]+\s+(?:and|&|\/)\s+)*[a-z-]+\s+(?:circuit|subsystem|system|conversion|path|flow|input|output|stages?))$/i;
 
 /**
  * Extracts explicit components, layers, stages, and concepts discussed across the
  * COMPLETE written explanation (bold list items, headings, Markdown tables, inline bold terms,
  * and numbered stage labels) so omissions anywhere in the answer are caught.
  */
-export function extractCompleteAnswerEntities(answerText: string): string[] {
+export function extractCompleteAnswerEntities(answerText: string, subject = ''): string[] {
   if (!answerText || !answerText.trim()) return [];
+  // Ancillary sections in long exam answers are not component lists.
+  let ancillary = false;
+  answerText = answerText.split('\n').filter(line => {
+    const heading = line.match(/^\s*(?:#{1,6}\s+|\*\*)(?:\d+[.)]\s*)?([^*:\n]+?)[:*]*\s*$/);
+    if (heading) ancillary = /^(?:advantages?|disadvantages?|limitations?|applications?|benefits?|examples?|use cases?|pros and cons|conclusion|references|further reading)\b/i.test(heading[1]);
+    return !ancillary;
+  }).join('\n');
   const extracted: string[] = [];
   const seenCanon = new Set<string>();
 
@@ -719,7 +728,10 @@ export function extractCompleteAnswerEntities(answerText: string): string[] {
 
   // 4. Component/layer subheadings (ignoring title headings containing "Working of", "Diagram", etc.)
   for (const m of answerText.matchAll(/^#{2,4}\s+([^\n]{2,52})$/gm)) {
-    const heading = m[1].trim();
+    const heading = m[1].replace(/\*\*/g,'').replace(/^\d+(?:\.\d+)*[.)]?\s+/,'').trim();
+    // A title names the depicted subject, not an additional physical component.
+    const name = heading.toLowerCase().replace(/\s*\(\d+\s+marks?\)\s*$/i,'').replace(/:$/,'');
+    if (name && subject.toLowerCase().includes(name) && (m.index===0 || subject.toLowerCase().endsWith(" "+name))) continue;
     if (/^(?:working\s+of|how\s+(?:a|an|the)|comparison|differences|flowchart|block\s+diagram)/i.test(heading)) {
       continue;
     }
@@ -743,8 +755,7 @@ export function findUnsupportedDiagramNodes(
   question: string,
   pdfExcerpts = '',
 ): StructuredDiagramNode[] {
-  // Apply strict unsupported-element audit on full multi-stage answers (not tiny 1-line summary stubs)
-  if (!answerText || answerText.trim().length <= 240) return [];
+
   const corpus = `${answerText} ${question} ${pdfExcerpts}`.toLowerCase();
   const unsupported: StructuredDiagramNode[] = [];
 
@@ -763,6 +774,13 @@ export function findUnsupportedDiagramNodes(
     if (tokens.length === 0) continue;
 
     const hasTokenMatch = tokens.some((t) => corpus.includes(t));
+    // Accept an abbreviated node when the explanation spells out the term.
+    if(/^[A-Z]{2,8}$/.test(node.label.trim())){
+      const initials=corpus.split(/[^a-z]+/).filter(Boolean).map(w=>w[0]).join('');
+      if(initials.includes(labelLower))continue;
+    }
+    const initials=tokens.map(t=>t[0]).join('');
+    if(initials.length>=2 && corpus.split(/[^a-z]+/).includes(initials))continue;
     if (!hasTokenMatch) {
       unsupported.push(node);
     }
@@ -1015,10 +1033,13 @@ function findPlanComponentMatch(
 ): StructuredDiagramNode | null {
   const targetLower = targetLabel.toLowerCase().trim();
   const targetCanon = normalizeCanonicalEquipmentKey(targetLabel);
+  const abbreviation=(long:string,short:string)=>/^[A-Z]{2,8}$/.test(short) &&
+    long.toUpperCase().split(/[^A-Z]+/).map(w=>w[0]).join('')===short;
 
   for (const n of nodes) {
     const nLower = n.label.toLowerCase().trim();
     const nCanon = normalizeCanonicalEquipmentKey(n.label);
+    if(abbreviation(n.label,targetLabel)||abbreviation(targetLabel,n.label))return n;
     if (nLower === targetLower || (targetCanon && nCanon === targetCanon)) {
       return n;
     }
@@ -1135,6 +1156,15 @@ export function validateDiagramIndependently(input: {
   // 2. Domain-specific technical accuracy & completeness checks
   const nodeLabelsLower = spec.nodes.map((n) => n.label.toLowerCase());
   const missingFromPlan: string[] = [];
+  const missingSupplementary: string[] = [];
+  // An explicit student requirement takes precedence over a plan's optional role.
+  const requested = input.question.match(/\b(?:must include|with labels for|label each of)\s+([^.!?\n]+)/i);
+  if(requested){
+    const names=requested[1].replace(/\s+for \d+ marks?$/i,'').split(/,\s*(?:and )?|\s+and\s+/i);
+    for(const name of names.map(n=>n.trim()).filter(n=>n && n.split(/\s+/).length<=4)){
+      if(!findPlanComponentMatch(name,spec.nodes)&&!isTermSemanticallyCoveredByDiagram(name,spec))missingFromPlan.push(name);
+    }
+  }
 
   if (input.plan) {
     for (const essential of input.plan.essential_components) {
@@ -1145,15 +1175,17 @@ export function validateDiagramIndependently(input: {
         missingFromPlan.push(essential.label);
       }
     }
-    if (missingFromPlan.length > 0) {
-      criticalErrors.push({
-        code: 'explanation_missing_component',
-        severity: 'error',
-        message: `Diagram omits planned essential component(s): ${missingFromPlan.join(', ')}.`,
-      });
-      revisionGuidance.push(`Include essential planned components and connect them cleanly: ${missingFromPlan.join(', ')}.`);
-    }
+  }
+  if (missingFromPlan.length > 0) {
+    criticalErrors.push({
+      code: 'missing_essential_component',
+      severity: 'error',
+      message: `Diagram omits essential component(s): ${missingFromPlan.join(', ')}.`,
+    });
+    revisionGuidance.push(`Include essential components and connect them cleanly: ${missingFromPlan.join(', ')}.`);
+  }
 
+  if(input.plan){
     if (
       input.plan.independent_subsystems.length >= 2 &&
       new Set(spec.nodes.map((n) => n.group)).size < 2 &&
@@ -1187,6 +1219,15 @@ export function validateDiagramIndependently(input: {
         message: `OSI model diagram is incomplete (missing OSI layer(s): ${missingLayers.map((l) => `Layer ${l}`).join(', ')}).`,
       });
       revisionGuidance.push('Include all 7 OSI layers (Application, Presentation, Session, Transport, Network, Data Link, Physical) connected strictly layer-by-adjacent-layer.');
+    }
+    const adjacent = new Set<number>();
+    for (const edge of spec.edges) {
+      const from = rankById.get(edge.from), to = rankById.get(edge.to);
+      if (from && to && Math.abs(from-to)===1) adjacent.add(Math.min(from,to));
+    }
+    if (adjacent.size!==6) {
+      criticalErrors.push({code:'layer_order',severity:'error',message:'Each adjacent pair of OSI layers needs a connection.'});
+      revisionGuidance.push('Connect each neighbouring OSI layer in order.');
     }
     const orderedIds = spec.nodes
       .map((n) => ({ id: n.id, rank: rankById.get(n.id) }))
@@ -1368,7 +1409,7 @@ export function validateDiagramIndependently(input: {
     for (const dec of decisionNodes) {
       const outEdges = spec.edges.filter((e) => e.from === dec.id);
       const distinctLabels = new Set(outEdges.map((e) => e.label.trim().toLowerCase()).filter(Boolean));
-      if (outEdges.length >= 2 && distinctLabels.size < 2) {
+      if (distinctLabels.size < 2) {
         criticalErrors.push({
           code: 'decision_missing_labels',
           severity: 'error',
@@ -1393,7 +1434,7 @@ export function validateDiagramIndependently(input: {
   // 3. Complete Written Explanation consistency check (Semantic coverage across nodes AND labeled relationships)
   const missingFromAnswer: string[] = [];
   if (input.answerText && input.answerText.trim()) {
-    const answerEntities = extractCompleteAnswerEntities(input.answerText);
+    const answerEntities = extractCompleteAnswerEntities(input.answerText, input.question+" "+spec.title);
     for (const entity of answerEntities) {
       if (!findPlanComponentMatch(entity, spec.nodes) && !isTermSemanticallyCoveredByDiagram(entity, spec)) {
         missingFromAnswer.push(entity);
@@ -1409,16 +1450,8 @@ export function validateDiagramIndependently(input: {
         message: `Explanation ("${contra.explanationDirection}") contradicts diagram ("${contra.diagramDirection}").`,
       });
     }
-    // Treat omission as critical when >= 2 semantic concepts/stages explained in the answer lack coverage
-    // in either diagram nodes or labeled edges (never force process headings to become separate boxes).
-    if (missingFromAnswer.length >= 2) {
-      criticalErrors.push({
-        code: 'explanation_missing_component',
-        severity: 'error',
-        message: `Diagram omits key component(s)/concept(s) explained in the full answer: ${missingFromAnswer.join(', ')}.`,
-      });
-      revisionGuidance.push(`Represent omitted concepts cleanly as components or labeled flow connections: ${missingFromAnswer.join(', ')}.`);
-    } else if (missingFromAnswer.length === 1) {
+    // Extracted headings and table cells are context, not a list of requirements.
+    if (missingFromAnswer.length >= 1) {
       warnings.push({
         code: 'explanation_missing_component',
         severity: 'warning',
@@ -1426,21 +1459,39 @@ export function validateDiagramIndependently(input: {
       });
     }
 
-    // Flag hallucinated/invented diagram nodes unsupported by the answer, question, or PDF context
+  }
+
+  // Check source support independently of answer length, including PDF-only requests.
+  if(input.answerText?.trim()||input.hasPdf){
     const unsupportedNodes = findUnsupportedDiagramNodes(
       spec.nodes,
-      input.answerText,
-      input.question,
+      input.hasPdf?'':input.answerText||'',
+      input.hasPdf?'':input.question,
       input.pdfExcerpts || '',
     );
-    if (unsupportedNodes.length >= 2 || (unsupportedNodes.length === 1 && spec.nodes.length >= 3)) {
-      const names = unsupportedNodes.map((n) => n.label).join(', ');
-      criticalErrors.push({
-        code: 'unsupported_diagram_element',
-        severity: 'error',
-        message: `Diagram introduces unsupported element(s) absent from the written answer: ${names}.`,
-      });
-      revisionGuidance.push(`Remove or replace ungrounded elements (${names}) using only components explained in the written answer.`);
+    // Ordinary structural links may be unlabeled. Decision and ER constraints
+    // are checked separately. A label alone never anchors an entire graph.
+    const absent=new Set(unsupportedNodes.map(n=>n.id));
+    const anchored=new Set(spec.nodes.filter(n=>!absent.has(n.id)).map(n=>n.id));
+    for(const id of anchored){
+      for(const edge of spec.edges){
+        if(/^(?:edge|link|to|arrow)$/i.test(edge.label?.trim()||''))continue;
+        if(edge.from===id)anchored.add(edge.to);
+        if(edge.to===id)anchored.add(edge.from);
+      }
+    }
+    for(const node of unsupportedNodes){
+      const supporting=input.plan?.supporting_components.find(c=>c.id===node.id);
+      const related=anchored.has(node.id);
+      // A related detail can extend the prose. PDF-only figures still need evidence.
+      if(!input.hasPdf && (related || (supporting && spec.diagram_type==='biological'))){
+        missingSupplementary.push(node.label);
+        warnings.push({code:'supplementary_detail',severity:'warning',message:'Additional detail beyond the written explanation.'});
+      }else{
+        criticalErrors.push({code:'unsupported_diagram_element',severity:'error',
+          message:`Verify the source and relationship for "${node.label}".`});
+        revisionGuidance.push('Use source-supported components and identify their relationships.');
+      }
     }
   }
 
@@ -1455,14 +1506,17 @@ export function validateDiagramIndependently(input: {
     arrows_correct_direction: directionOk && !criticalErrors.some((e) => e.code === 'reversed_arrow'),
     process_sequence_correct: !criticalErrors.some((e) => e.code === 'layer_order' || e.code === 'cycle_order' || e.code === 'flowchart_branching'),
     independent_systems_separated: !criticalErrors.some((e) => e.code === 'boundary_violation' || e.code === 'cooling_mix'),
-    important_steps_present: missingFromPlan.length === 0 && missingFromAnswer.length < 2 && !criticalErrors.some((e) => e.code === 'missing_transducer'),
-    agrees_with_written_explanation: missingFromAnswer.length < 2 && !criticalErrors.some((e) => e.code === 'explanation_contradiction'),
+    important_steps_present: missingFromPlan.length === 0 && !criticalErrors.some((e) => e.code === 'missing_transducer'),
+    agrees_with_written_explanation: !criticalErrors.some((e) => e.code === 'explanation_contradiction'),
     clear_for_student_study: spec.nodes.length >= 2 && spec.nodes.length <= 18 && spec.edges.length >= 1 && !criticalErrors.some((e) => e.code === 'abstract_node' || e.code === 'duplicate_component'),
   };
 
+  const recoverableErrors=criticalErrors.filter(e=>validationSeverity(e.code)==='recoverable');
   return {
     passed: criticalErrors.length === 0,
-    criticalErrors,
+    criticalErrors:criticalErrors.filter(e=>!recoverableErrors.includes(e)),
+    recoverableErrors,
+    missingSupplementary,
     warnings,
     revisionGuidance: [...new Set(revisionGuidance)],
     checklist,
@@ -1470,4 +1524,10 @@ export function validateDiagramIndependently(input: {
     missingFromPlan,
     limitations: [...new Set(limitations)],
   };
+}
+
+export function validationSeverity(rule:string){
+  if(rule==='supplementary_detail'||rule==='explanation_missing_component'||rule==='explanation_missing_edge')return 'warning';
+  return /^(?:isolated_node|flowchart_branching|invalid_edge_endpoint|missing_explicit_connections|decision_missing_labels|plan_incomplete|invalid_(?:schema|graph|bounds|path|render_contract|label|shape|scene)|hidden_shape|missing_required_fields|text_instead_of_diagram|missing_essential_explanation|repeated_specification)$/.test(rule)
+    ? 'recoverable':'critical';
 }

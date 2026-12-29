@@ -111,7 +111,7 @@ export const LiveQuizArenaAdminProfilePage: React.FC = () => {
   useEffect(() => {
     if (searchParams.get('updated') === 'true') {
       setProfileSuccess(
-        'Administrator profile details updated successfully! Your verified identity credentials have been refreshed.'
+        'Administrator profile details updated successfully! Your profile details have been refreshed.'
       );
     }
   }, [searchParams]);
@@ -410,7 +410,7 @@ export const LiveQuizArenaAdminProfilePage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold uppercase tracking-wide text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
               <ShieldCheck className="h-4 w-4 text-violet-600 dark:text-violet-400" />
-              Verified Identity for Secret Code Generation
+              Profile details for secret code generation
             </span>
             <div className="flex items-center gap-2">
               <Link
@@ -420,13 +420,13 @@ export const LiveQuizArenaAdminProfilePage: React.FC = () => {
                 <Edit className="h-3 w-3 text-violet-500" />
                 <span>Edit Details</span>
               </Link>
-              {isIdentityComplete ? (
+              {user?.email_confirmed_at ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800">
-                  <Check className="h-3 w-3" /> Identity Verified
+                  <Check className="h-3 w-3" /> Email Verified
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700 border border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800">
-                  <AlertTriangle className="h-3 w-3" /> Incomplete Profile
+                  <AlertTriangle className="h-3 w-3" /> Email Not Verified
                 </span>
               )}
             </div>
@@ -794,7 +794,7 @@ export const LiveQuizArenaAdminProfilePage: React.FC = () => {
                       </div>
 
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                        Constructed deterministically from your verified profile credentials: <strong>Full Name ({extractAdminNameToken(fullName)})</strong> + <strong>Department ({extractAdminDeptToken(department)})</strong> + <strong>Admin ID ({extractAdminIdToken(adminId)})</strong>.
+                        Constructed deterministically from your profile details: <strong>Full Name ({extractAdminNameToken(fullName)})</strong> + <strong>Department ({extractAdminDeptToken(department)})</strong> + <strong>Admin ID ({extractAdminIdToken(adminId)})</strong>.
                       </p>
                     </>
                   ) : (

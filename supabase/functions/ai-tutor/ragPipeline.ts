@@ -1,3 +1,5 @@
+import {visualFollowUp} from '../_shared/aiTutorVisuals.ts';
+import {locateEvidenceFigure} from '../_shared/aiTutorFigureEvidence.ts';
 import { buildStructuredDocumentChunks, type StructuredTutorChunk } from '../_shared/aiTutorChunking.ts';
 import {
   buildDirectMcqAnswerPrompt,
@@ -38,6 +40,7 @@ import {
   type SemanticChunkMatch,
 } from '../_shared/aiTutorRetrieval.ts';
 import {
+  retrieveRelevantVisuals, selectMessageVisuals, normalizeVisualQuestion,
   classifyDiagramRequest,
   enforceManualDiagramGuidanceAnswer,
   type TutorMessageVisual,
@@ -136,7 +139,7 @@ export type TutorRagExecutionResult =
       sourceCitations: TutorSourceCitation[];
       verificationSummary: TutorVerificationSummary;
       insufficientEvidence: boolean;
-      structuredDiagram?: null;
+      structuredDiagram?: Record<string, unknown> | null;
       diagramError?: null;
       diagnostics: {
         document_id: string | null;
@@ -200,7 +203,7 @@ function resolveDeliveredChunks(
   const chosen = providerDelivered && providerDelivered.length > 0 ? providerDelivered : budgetedChunks;
   if (!chosen || chosen.length === 0) return retrievalChunks;
   const byIndex = new Map(retrievalChunks.map((c) => [c.chunk_index, c]));
-  return chosen.map((bc) => byIndex.get(bc.chunk_index) ?? bc);
+  return chosen.map(bc => ({...bc, heading:bc.heading ?? byIndex.get(bc.chunk_index)?.heading ?? ''}));
 }
 
 export function formatPriorConversationContext(
@@ -292,12 +295,16 @@ export async function executeTutorRagGeneration(
   }
 
   const diagramRequestMode = directMcq.isDirectMcq ? 'none' : classifyDiagramRequest(input.question);
+  const needsDiagram = diagramRequestMode !== 'none';
   const retrievalQuestion =
     directMcq.isDirectMcq && directMcq.hasExplicitTopic && directMcq.topic
       ? directMcq.topic
       : input.question;
-  const searchQuery = resolveSearchQueryWithContext(retrievalQuestion, input.priorMessages);
-  const matchedVisuals: TutorPdfVisualRecord[] = [];
+  const previous = [...input.priorMessages].reverse().find(m => m.role === 'user'&&!visualFollowUp(m.content));
+  const followUp = visualFollowUp(input.question) || !/\b(?:diagram|figure|image|sketch) (?:of|for)\b/i.test(input.question) && /^(?:(?:can|could) you )?(?:draw|show|give|generate|illustrate|explain|sketch)\b.{0,28}\b(?:it|its|this|that|better diagram|the (?:labelled |labeled )?(?:diagram|figure|image))\b/.test(normalizeVisualQuestion(input.question));
+  const contextSketch=needsDiagram && /^(?:please )?(?:explain )?(?:with |using )?(?:a |an |the )?(?:neat |labelled |labeled )*(?:sketch|figure|diagram|illustration)[.!?]*$/.test(normalizeVisualQuestion(input.question));
+  const diagramQuestion = previous && (followUp || contextSketch) ? previous.content.slice(0,600)+'\nFollow-up: '+input.question : input.question;
+  const searchQuery = resolveSearchQueryWithContext(followUp || contextSketch ? diagramQuestion : retrievalQuestion, input.priorMessages);
 
   const semanticStartedAt = Date.now();
   let semanticMatches: SemanticChunkMatch[] = [];
@@ -324,6 +331,23 @@ export async function executeTutorRagGeneration(
   }
   const semanticSearchMs = Date.now() - semanticStartedAt;
 
+  const candidates = !input.hasPdf || !needsDiagram ? [] :
+    retrieveRelevantVisuals(visuals, input.pages, searchQuery, 12);
+  // Semantic matches nominate figures for inspection only. A page match alone cannot select one.
+  if (input.hasPdf && needsDiagram) {
+    for (const match of semanticMatches.slice(0,4)) {
+      for (const visual of visuals) {
+        if (Math.abs(visual.page_number-match.page_number)>1 || !visual.caption && !visual.ocr_text && !visual.description) continue;
+        if (!candidates.some(c=>c.visual.id===visual.id)) candidates.push({visual,score:0,matchedTerms:[],explicitPageMatch:false});
+      }
+    }
+  }
+  const ranked = candidates.map(candidate => ({
+    ...candidate, score: candidate.score + 5 * Math.max(0,...semanticMatches
+      .filter(match=>Math.abs(match.page_number-candidate.visual.page_number)<=1)
+      .map(match=>match.similarity/(1+Math.abs(match.page_number-candidate.visual.page_number))))
+  })).sort((a,b)=>b.score-a.score);
+  const matchedVisuals = ranked.slice(0,6).map(item=>item.visual);
   const hybridStartedAt = Date.now();
   let retrieval: RetrievedTutorContext = input.hasPdf
     ? retrieveHybridTutorContext({
@@ -651,7 +675,17 @@ export async function executeTutorRagGeneration(
   let repairSucceeded = false;
   let sourceCitations: TutorSourceCitation[] = [];
   let validPages: number[] = [];
-  const selectedVisuals: TutorMessageVisual[] = [];
+  const confirmed = matchedVisuals.filter(v => Array.isArray(generated.selected_visual_ids) && generated.selected_visual_ids.includes(v.id));
+  if (needsDiagram && !confirmed.length && ranked.length) {
+    const best = ranked[0];
+    const caption = normalizeVisualQuestion(best.visual.caption || '');
+    const explicitFigure = best.matchedTerms.some(term=>term.startsWith('figure ') && caption.includes(term.slice(7)));
+    if ((explicitFigure || (best.score >= 16 && best.matchedTerms.filter(term=>caption.includes(term)).length >= 2)) &&
+        (!ranked[1] || best.score > ranked[1].score+5)) confirmed.push(best.visual);
+  }
+  const selectedVisuals = input.hasPdf && needsDiagram ? selectMessageVisuals(confirmed, confirmed.map(v=>v.id), [], input.question).slice(0,1) : [];
+  const followUps = [...new Set(Array.isArray(generated.follow_ups) ? generated.follow_ups.filter((q): q is string =>
+    typeof q === 'string' && q.trim().length > 8 && q.length <= 240 && q !== input.question) : [])].slice(0,3);
   let verificationSummary: TutorVerificationSummary;
 
   if (!input.hasPdf) {
@@ -698,7 +732,7 @@ export async function executeTutorRagGeneration(
       modelClaims: generated.claims,
       deliveredChunks: activeDeliveredChunks,
       pages: input.pages,
-      selectedVisuals: [],
+      selectedVisuals: confirmed.filter(v => selectedVisuals.some(chosen => chosen.id === v.id)),
       printedPageMap: printedMap,
     });
 
@@ -748,7 +782,7 @@ export async function executeTutorRagGeneration(
           modelClaims: repairRun.response.claims,
           deliveredChunks: repairChunks,
           pages: input.pages,
-          selectedVisuals: [],
+          selectedVisuals: confirmed.filter(v => selectedVisuals.some(chosen => chosen.id === v.id)),
           printedPageMap: printedMap,
         });
 
@@ -766,7 +800,7 @@ export async function executeTutorRagGeneration(
       }
     }
 
-    if (selected.insufficientEvidence || (verification.verifiedClaims.length === 0 && activeDeliveredChunks.length === 0)) {
+    if (selected.insufficientEvidence || (verification.verifiedClaims.length === 0 && (activeDeliveredChunks.length === 0 || (verification.unsupportedClaims.length > 0 && !!generated.general_knowledge_answer)))) {
       // Never fabricate citations from unverified keywords or fallbackTopPages!
       const generalText =
         typeof generated.general_knowledge_answer === 'string' && generated.general_knowledge_answer.trim()
@@ -909,6 +943,21 @@ export async function executeTutorRagGeneration(
     };
   }
 
+  const evidencePages=new Set([...validPages,...activeDeliveredChunks.map(c=>c.page_number)]);
+  const pdfFigure=needsDiagram && input.hasPdf && input.documentId
+    ? locateEvidenceFigure(input.documentId,diagramQuestion,[
+        ...activeDeliveredChunks.filter(c=>c.page_number===c.page_end),
+        ...input.pages.filter(p=>evidencePages.has(p.page_number)),
+      ].map(p=>({...p,printed_page:printedLabelRecord[p.page_number]}))) : undefined;
+  if(pdfFigure && selectedVisuals.length) {
+    // A selected ID on the correct page may point to the other figure.
+    const matching=matchedVisuals.find(v=>v.id===selectedVisuals[0].id);
+    const support=matching && locateEvidenceFigure(input.documentId!,diagramQuestion,[{
+      page_number:matching.page_number,content:matching.caption || ('Fig: '+matching.title)
+    }]);
+    if(!support || support.page_number!==pdfFigure.page_number) selectedVisuals.length=0;
+  }
+
   return {
     status: 'ok',
     answer: selected.answer,
@@ -917,7 +966,13 @@ export async function executeTutorRagGeneration(
     sourceCitations,
     verificationSummary,
     insufficientEvidence: selected.insufficientEvidence,
-    structuredDiagram: null,
+    structuredDiagram: needsDiagram ? {
+      question: diagramQuestion, followUps, pdfFigure,
+      status: selectedVisuals.length || pdfFigure ? 'ready' : 'generating',
+      pending: !selectedVisuals.length && !pdfFigure,
+      grounded: input.hasPdf && !selected.insufficientEvidence && validPages.length > 0,
+      documentId: input.documentId,
+    } : {status: 'not_required', pending: false, followUps},
     diagramError: null,
     diagnostics,
     timingsMs,

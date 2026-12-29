@@ -1,3 +1,12 @@
+import {imageCredentials,recordImageUsage} from './serpVault.ts';
+import {visualProviders} from './visualProviders.ts';
+import {validationSeverity} from '../_shared/aiTutorDiagramPlanning.ts';
+import {structuredDiagram,normalizedSpecTopic,type SavedSpec} from './structuredDiagram.ts';
+import {renderingMethod,obsoleteIllustration,diagramCategory,visualVersion,visualPipeline,referenceFallback} from '../_shared/aiTutorIllustrationPolicy.ts';
+import {digest,diagramStore,persistentDiagram} from './diagramCache.ts';
+import {lookupEducationalImage,imageQuery,verifyGenerated} from './educationalImages.ts';
+import {readTutorIndex, storedDiagramRequested, isDiagramOrDrawRequest} from '../_shared/aiTutorVisuals.ts';
+import { generateFigure, textbookImage } from './figure.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { corsHeaders, jsonResponse } from '../_shared/cors.ts';
 import { createTutorProvider, TutorProviderError } from './providers.ts';
@@ -131,7 +140,7 @@ function buildTutorCacheKey(params: {
 }
 
 async function lookupTutorCache(
-  admin: ReturnType<typeof createClient>,
+  admin: ReturnType<typeof serviceClient>,
   cacheKey: string,
 ): Promise<{
   id: string;
@@ -167,7 +176,7 @@ async function lookupTutorCache(
 }
 
 async function saveTutorCache(
-  admin: ReturnType<typeof createClient>,
+  admin: ReturnType<typeof serviceClient>,
   params: {
     cacheKey: string;
     documentId: string | null;
@@ -241,18 +250,13 @@ function cleanPdfExcerpt(rawText: string, headingText?: string | null, maxLen = 
 }
 
 async function runExtractiveSearchVectorFallback(
-  admin: ReturnType<typeof createClient>,
+  admin: ReturnType<typeof serviceClient>,
   documentId: string,
   question: string,
 ): Promise<{
   answer: string;
   sourcePages: number[];
-  sourceCitations: Array<{
-    page_number: number;
-    printed_page: string | null;
-    heading: string | null;
-    excerpt: string;
-  }>;
+  sourceCitations: import('../_shared/aiTutorEvidence.ts').TutorSourceCitation[];
 } | null> {
   const stopWords = new Set([
     'what', 'is', 'are', 'the', 'a', 'an', 'of', 'in', 'on', 'for', 'to', 'and', 'or',
@@ -267,7 +271,6 @@ async function runExtractiveSearchVectorFallback(
   const keywords = normalizedQuestion
     .split(' ')
     .filter((w) => w.length >= 2 && !stopWords.has(w))
-    .map(normalizeSearchWord)
     .slice(0, 6);
 
   const phrase = keywords.length >= 2 ? keywords.join(' ') : '';
@@ -277,7 +280,7 @@ async function runExtractiveSearchVectorFallback(
   try {
     const { data, error } = await admin
       .from('ai_tutor_pdf_chunks')
-      .select('id, page_number, heading, content')
+      .select('id, chunk_index, page_number, heading, content')
       .eq('document_id', documentId)
       .textSearch('search_vector', searchQuery, { type: 'websearch', config: 'english' })
       .limit(20);
@@ -333,14 +336,18 @@ async function runExtractiveSearchVectorFallback(
       if (looksLikeCodeBlock(item.cleaned)) {
         return `${formatCodeSnippet(item.cleaned)}\n_Source: Page ${pageNum}_`;
       }
-      const snippet = cleanPdfExcerpt(item.rawContent, item.heading, 380);
+      const snippet = cleanPdfExcerpt(item.rawContent, item.heading, 1650);
       return `- ${snippet} (Page ${pageNum})`;
     });
 
     const sourceCitations = chosen.map((item) => ({
       page_number: Number(item.row.page_number),
       printed_page: null,
-      heading: item.heading || null,
+      heading: item.heading || undefined,
+      chunk_index: Number(item.row.chunk_index),
+      verification_status: 'verified' as const,
+      supported_claims: [],
+      confidence: 1,
       excerpt: cleanPdfExcerpt(item.rawContent, item.heading, 220),
     }));
 
@@ -360,7 +367,7 @@ function validUuid(value: unknown): value is string {
 }
 
 async function persistMessagePair(
-  admin: ReturnType<typeof createClient>,
+  admin: ReturnType<typeof serviceClient>,
   rows: [TutorMessageInsert, TutorMessageInsert],
 ) {
   return persistTutorMessageRows(rows, {
@@ -380,8 +387,9 @@ async function persistMessagePair(
   });
 }
 
-function generateTutorJson(prompt: TutorPromptInput, maxOutputTokens: number): Promise<Record<string, unknown>> {
+function generateTutorJson(prompt: TutorPromptInput, maxOutputTokens: number, retryDiagram = false): Promise<Record<string, unknown>> {
   return requestTutorCompletion(prompt, maxOutputTokens, {
+    preferGemini: !retryDiagram,
     groqApiKey: Deno.env.get('GROQ_API_KEY'),
     geminiApiKey: Deno.env.get('GEMINI_API_KEY'),
     geminiModel: Deno.env.get('GEMINI_TUTOR_FALLBACK_MODEL'),
@@ -424,7 +432,7 @@ function serviceClient() {
 }
 
 async function generateLiveQuizArenaQuestions(
-  admin: ReturnType<typeof createClient>,
+  admin: ReturnType<typeof serviceClient>,
   userId: string,
   accessToken: string,
   authUser: { app_metadata?: Record<string, unknown>; email_confirmed_at?: string | null },
@@ -493,8 +501,8 @@ async function generateLiveQuizArenaQuestions(
     return jsonResponse({ error: 'The requested question count exceeds the remaining quiz slots.' }, 400);
   }
   const existingQuestionTexts = (existingQuestions || [])
-    .map((question) => question.question_text)
-    .filter((text): text is string => typeof text === 'string');
+    .map((question: {question_text: unknown}) => question.question_text)
+    .filter((text: unknown): text is string => typeof text === 'string');
 
   const negativeMarks = quiz.negative_marking
     ? Math.min(Number(quiz.negative_marks), resolved.input.marks_per_question)
@@ -519,7 +527,7 @@ async function generateLiveQuizArenaQuestions(
   return jsonResponse({ questions });
 }
 
-async function listIncompleteConversationIds(userClient: ReturnType<typeof createClient>, userId: string) {
+async function listIncompleteConversationIds(userClient: ReturnType<typeof serviceClient>, userId: string) {
   const conversations: Array<{ id: string; user_id: string }> = [];
   const messages: Array<{ conversation_id: string; user_id: string; role: string; content: string }> = [];
   const pageSize = 500;
@@ -547,7 +555,7 @@ async function listIncompleteConversationIds(userClient: ReturnType<typeof creat
   return { ids: findIncompleteTutorConversationIds(userId, conversations, messages), errorCode: null };
 }
 
-async function listOwnedConversationIds(userClient: ReturnType<typeof createClient>, userId: string) {
+async function listOwnedConversationIds(userClient: ReturnType<typeof serviceClient>, userId: string) {
   const ids: string[] = [];
   const pageSize = 500;
   for (let offset = 0; ; offset += pageSize) {
@@ -562,7 +570,7 @@ async function listOwnedConversationIds(userClient: ReturnType<typeof createClie
   return { ids, errorCode: null };
 }
 
-Deno.serve(async (request) => {
+Deno.serve(async (request: Request) => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
 
@@ -865,11 +873,11 @@ Deno.serve(async (request) => {
         removeStorageObjects: async (storagePaths) => {
           if (!storagePaths.length) return {};
           const { error } = await admin.storage.from('ai-tutor-pdfs').remove(storagePaths);
-          return { errorCode: error?.code };
+          return { errorCode: error?.name };
         },
         removeStorageObject: async (storagePath) => {
           const { error } = await admin.storage.from('ai-tutor-pdfs').remove([storagePath]);
-          return { errorCode: error?.code };
+          return { errorCode: error?.name };
         },
         deleteOwnedDocument: async (id, userId) => {
           const { data, error } = await admin.from('ai_tutor_documents').delete()
@@ -1193,7 +1201,7 @@ Deno.serve(async (request) => {
           .eq('conversation_id', session.id)
           .eq('user_id', auth.user.id)
           .maybeSingle()
-          .then(({ data, error }) => ({ message: (data as EditableMessageRow | null) || null, errorCode: error?.code }))
+          .then(({ data, error }: {data: unknown; error: {code?: string} | null}) => ({ message: (data as EditableMessageRow | null) || null, errorCode: error?.code }))
       : Promise.resolve(null);
 
     if (session.document_id) {
@@ -1206,13 +1214,13 @@ Deno.serve(async (request) => {
       ] = await Promise.all([
         userClient.from('ai_tutor_documents')
           .select('id, user_id, title, status').eq('id', session.document_id).eq('user_id', auth.user.id).maybeSingle(),
-        userClient.from('ai_tutor_pdf_pages')
+        readTutorIndex((from,to)=>userClient.from('ai_tutor_pdf_pages')
           .select('document_id, user_id, page_number, content').eq('document_id', session.document_id).eq('user_id', auth.user.id)
-          .order('page_number', { ascending: true }).limit(250),
-        userClient.from('ai_tutor_pdf_visuals')
+          .order('page_number', { ascending: true }).range(from,to)),
+        readTutorIndex((from,to)=>userClient.from('ai_tutor_pdf_visuals')
           .select('id, document_id, user_id, page_number, visual_index, storage_path, mime_type, width, height, visual_type, title, description, ocr_text, caption, bbox, created_at')
           .eq('document_id', session.document_id).eq('user_id', auth.user.id)
-          .order('page_number', { ascending: true }).order('visual_index', { ascending: true }).limit(90),
+          .order('page_number', { ascending: true }).order('visual_index', { ascending: true }).range(from,to)),
         userClient.from('ai_tutor_pdf_chunks')
           .select('chunk_index, page_number, page_end, heading, content')
           .eq('document_id', session.document_id)
@@ -1276,7 +1284,7 @@ Deno.serve(async (request) => {
           });
         }
         if (firstRows.length === chunkPageSize) {
-          for (let offset = chunkPageSize; offset < 3000; offset += chunkPageSize) {
+          for (let offset = chunkPageSize; ; offset += chunkPageSize) {
             const { data: chunkBatch, error: chunkBatchError } = await userClient
               .from('ai_tutor_pdf_chunks')
               .select('chunk_index, page_number, page_end, heading, content')
@@ -1350,6 +1358,226 @@ Deno.serve(async (request) => {
     }
     const documentLoadMs = Date.now() - documentLoadStartedAt;
 
+    if (action === 'regenerate_diagram') {
+      const owner = { id: requestValidation.messageId, user_id: auth.user.id, conversation_id: session.id, role: 'assistant' };
+      const { data: row } = await userClient.from('ai_tutor_messages').select('content,source_pages,structured_diagram,marks_requested').match(owner).maybeSingle();
+      const state = row?.structured_diagram;
+      if (!row || typeof state?.question !== 'string' || state.status === 'not_required' || !storedDiagramRequested(state.question) || (state.documentId ?? null) !== session.document_id) return jsonResponse({ error: 'Diagram unavailable' }, 404);
+      const cacheLog=(event:string,fields:Record<string,string|number|boolean>)=>{
+        if(event==='diagram_cache_hit'||event==='diagram_restored_from_history'){
+          const write=recordImageUsage('cache','cache_hit');
+          (globalThis as any).EdgeRuntime?.waitUntil(write);
+        }
+        logTutorStage(event,{request_id:requestId,...fields});
+      };
+      if(state.status==='ready'&&(state.imagePath||state.figure&&!obsoleteIllustration(state)||state.pdfFigure&&!body.original_unavailable)&&!body.retry_diagram&&!body.find_another&&!body.broken_image){
+        cacheLog('diagram_restored_from_history',{stored:true});
+        return jsonResponse({structured_diagram:state,request_id:requestId});
+      }
+      const supported=state.grounded ? pages.filter(p=>row.source_pages?.includes(p.page_number)) : [];
+      const evidence=supported.map(p=>{
+        const cited=chunks.filter(c=>c.page_number<=p.page_number && c.page_end>=p.page_number &&
+          state.citations?.some((citation:{chunk_index:number})=>citation.chunk_index===c.chunk_index));
+        return 'Page '+p.page_number+': '+(cited.map(c=>c.content).join('\n')||p.content)
+          .slice(0,Math.floor(12000/Math.max(1,supported.length)));
+      }).join('\n');
+      // Match a compact revision instead of putting an entire answer or JSON diagram in a URL.
+      const revision=crypto.randomUUID();
+      const writeDiagram=(value:Record<string,unknown>)=>{
+        const update=admin.from('ai_tutor_messages').update({structured_diagram:{...value,revision}}).match(owner);
+        return state.revision ? update.eq('structured_diagram->>revision',state.revision)
+          : update.is('structured_diagram->>revision',null);
+      };
+      const started=Date.now();
+      let attempt=0;
+      const findings=new Map<string,{essential:number;supplementary:number;recovery:string;at:number}>();
+      let essential=0,supplementary=0;
+      const trace=(stage:string,fields:Record<string,string|number|boolean|null>)=>{
+        if(stage==='plan'){essential=0;supplementary=0}
+        if(stage==='academic'){
+          essential=Number(fields.missing_essential_components||0);
+          supplementary=Number(fields.missing_supplementary_components||0);
+        }
+        const reason=stage==='repair'?fields.validation_rule:stage==='validation_failure'?fields.error_category||fields.reason:
+          stage==='rejection_summary'?fields.reason:fields.candidate_rejection_reason;
+        if(stage==='fallback_method'){
+          for(const f of findings.values())if(f.at===attempt)f.recovery=String(fields.method);
+        }
+        if(reason)for(const rule of String(reason).split(',')){
+          if(!/^[a-z0-9_]{1,80}$/.test(rule)||findings.has(rule))continue;
+          findings.set(rule,{essential,supplementary,at:attempt,recovery:String(fields.recovery_method||
+            (method==='image'?'alternative_candidate':attempt===1?'alternate_format':'none'))});
+        }
+        logTutorStage('diagram_'+stage,{pipeline:visualPipeline,request_id:requestId,has_pdf:Boolean(session.document_id),
+          elapsed_ms:Date.now()-started,...fields});
+      };
+      const category=diagramCategory(state.question,row.content);
+      const method=renderingMethod(state.question,row.content);
+      if(method!=='image')(globalThis as any).EdgeRuntime?.waitUntil(recordImageUsage('cache','avoided'));
+      const topicId=await digest(normalizedSpecTopic(state.question));
+      let externalCalls=0;
+      trace('route',{normalized_topic:topicId,selected_rendering_method:method,diagram_retry_count:body.retry_diagram?1:0});
+      trace('intent',{diagram_intent:true,diagram_category:category,grounded:Boolean(evidence)});
+      let failure='generation_failed';
+      const keys=visualProviders(name=>Deno.env.get(name),(stage,fields)=>{
+        if(fields.capability!=='vision'||fields.retry)externalCalls++;
+        trace(stage,fields);
+      });
+      const provider=createTutorProvider({fetcher:keys.textFetch,log:entry=>{
+        trace(entry.stage || 'provider',{
+        attempt,provider:entry.provider,model:entry.model,http_status:entry.http_status,
+        duration_ms:entry.duration_ms??null,finish_reason:entry.finish_reason??null,
+        error_category:entry.http_status===404?'unsupported_model':entry.error_category??'none'
+      })}});
+      const persist=async(value:Record<string,unknown>)=>{
+        value={...value,visualVersion,pipeline:visualPipeline};
+        const finalType=value.status==='failed'?'unavailable':value.online?'online_image':
+          value.imagePath?'generated_image':String(value.diagramType||'dynamic_diagram');
+        const {data,error}=await writeDiagram(value).select('id').maybeSingle();
+        for(const [rule,f] of findings){
+          const recovered=value.status==='ready';
+          const tried=f.recovery!=='none'&&(method==='image'||attempt>f.at||recovered||f.recovery!=='alternate_format');
+          trace('validation_result',{diagram_category:category,selected_rendering_method:method,
+            validation_rule:rule,validation_severity:validationSeverity(rule),
+            missing_essential_components:f.essential,missing_supplementary_components:f.supplementary,
+            recovery_attempted:tried,recovery_method:tried?f.recovery:'none',
+            recovery_result:recovered?'validated':tried?'unresolved':'unavailable',
+            final_diagram_status:data?String(value.status):'persistence_failed'});
+        }
+        trace('result',{final_diagram_status:data?String(value.status):'persistence_failed',diagram_storage_saved:!!data,external_api_call_count:externalCalls,diagram_status:data?String(value.status):'persistence_failed',final_diagram_type:finalType,generation_result:value.status==='ready'?'validated':'failed',rendering_status:value.status==='ready'?'awaiting_client':'unavailable'});
+        trace('persistence',{outcome:data?'success':'failed',
+          error_category:error?safeDatabaseErrorCode(error.code):data?'none':'revision_conflict'});
+        if(!data)return jsonResponse({error:error?'Diagram save failed':'Answer changed',request_id:requestId},error?500:409);
+        return jsonResponse({diagram_status:value.status,structured_diagram:{...value,revision},request_id:requestId});
+      };
+      // Initial PDF matches are displayed client-side without invoking this action.
+      // A failed PDF render or an explicit request for another figure may search online.
+      let searchFailure='search_not_called';
+      let educationalSource='';
+      const rejectionCounts=new Map<string,number>();
+      function onlineFailure(){
+        const reasons=[...rejectionCounts.entries()].sort((a,b)=>b[1]-a[1]).map(([reason])=>reason);
+        if(['online_storage_failed','all_sources_filtered','licensing_verification_failed','image_download_failed'].includes(searchFailure))return searchFailure;
+        return reasons.find(reason=>/^(vision_|invalid_raster|image_network|unsafe_mime|unverified_license|missing_required|missing_creator|insufficient_metadata|low_relevance|model_mismatch|language_mismatch)/.test(reason))||searchFailure;
+      }
+      const allowReference=referenceFallback(state.question,row.content)&&!session.document_id;
+      const illustration=async()=>{
+        if(state.pdfFigure&&!body.original_unavailable&&!body.find_another&&!state.originalUnavailable)return;
+        trace('selected_rendering_method',{method:'image',selected_provider:'educational_search'});
+        try {
+          const asset=await persistentDiagram({
+            store:diagramStore(admin),owner:auth.user.id,log:cacheLog,question:state.question,answer:row.content,
+            previous:state.imagePath?state:undefined,
+            produce:async (refresh,cacheScope)=>{
+              const found=await lookupEducationalImage(state.question,row.content,{
+                cacheScope,onSource:url=>{educationalSource ||= url},refresh:refresh||state.status==='failed'||body.retry_diagram===true||body.find_another===true,
+                geminiKey:keys.vision,visionFetch:keys.visionFetch,visionModel:Deno.env.get('TUTOR_VISION_MODEL'),
+                openverseToken:Deno.env.get('OPENVERSE_ACCESS_TOKEN'),credentials:method==='image'?imageCredentials:async()=>new Map<string,string>(),usage:recordImageUsage,
+                contact:Deno.env.get('TUTOR_IMAGE_CONTACT')||Deno.env.get('SUPABASE_URL'),trace:(stage,fields)=>{
+                  if(stage==='rejection_summary')rejectionCounts.set(String(fields.reason),Number(fields.count));
+                  if(stage==='fallback'||stage==='online_unavailable'||stage==='skipped'){
+                    const reason=String(fields.fallback_reason);
+                    if(stage==='fallback'||stage==='skipped'||searchFailure==='search_not_called'||searchFailure==='no_search_results')searchFailure=reason;
+                  }
+                  if(stage==='request'&&['serpapi.com','commons.wikimedia.org','api.openverse.org','en.wikipedia.org'].includes(String(fields.host)))
+                    cacheLog('external_search_called',{provider:String(fields.selected_provider)});
+                  if(stage==='request'||stage==='external_check')externalCalls++;
+                  const safe={...fields};
+                  delete safe.image_title;
+                  if(fields.result_count!==undefined)safe.raw_candidate_count=fields.result_count;
+                  if(fields.eligible_sources!==undefined)safe.eligible_candidate_count=fields.eligible_sources;
+                  if(fields.search_query)safe.search_query='redacted:'+topicId;
+                  trace(stage,safe);
+                }
+              },state.online?.sourceUrl);
+              if(found&&(method==='image'||found.meta.validation==='vision'))return {...found,verified:found.meta.validation==='vision'};
+              if(method!=='image')return null;
+              if(state.imagePath&&body.find_another&&!body.broken_image)return null;
+              const key=keys.image;
+              const topic=imageQuery(state.question,row.content)?.topic;
+              const geminiKey=keys.vision;
+              if(!key||!topic||!geminiKey){
+                trace('fallback',{fallback_reason:!key?'image_model_unconfigured':!topic?'no_safe_topic':'verification_unavailable'});
+                return null;
+              }
+              cacheLog('image_generation_called',{attempt:1});
+              const image=await textbookImage(topic,{subject:topic},key,keys.model,keys.imageFetch);
+              if(image)externalCalls++;
+              if(!image||!await verifyGenerated(topic,image,{geminiKey,visionFetch:keys.visionFetch,visionModel:Deno.env.get('TUTOR_VISION_MODEL')}))return null;
+              return {bytes:image,mime:'image/png',meta:null,verified:true};
+            }
+          });
+          if(asset)return persist({...state,...asset,method:asset.online?'online_image':'generated_image',figure:null,pending:false,status:'ready',
+            originalUnavailable:body.original_unavailable===true,grounded:false,failure:null});
+        }catch(e){
+          if(e instanceof Error&&e.message==='diagram_wait_timeout')return jsonResponse({error:'Diagram retrieval in progress',request_id:requestId},503);
+          searchFailure='online_storage_failed';
+          trace('online_unavailable',{outcome:'failed'});
+        }
+      }
+      const searchFirst=method==='image'||(allowReference&&!!state.imagePath);
+      if(searchFirst){
+        const response=await illustration();
+        if(response)return response;
+      }
+      if(state.imagePath && (body.find_another===true||body.retry_diagram===true) && !body.broken_image){
+        return jsonResponse({structured_diagram:state,alternative_unavailable:true,request_id:requestId});
+      }
+      if(method==='image'){
+        // An unavailable illustration must never fall through to graph generation.
+        return persist({...state,online:null,figure:null,imagePath:null,pending:false,status:'failed',
+          failure:onlineFailure(),educationalSource,originalUnavailable:body.original_unavailable===true});
+      }
+      trace('selected_rendering_method',{method,selected_provider:'local_or_structured_planner'});
+      let result;
+      try{
+        result=await structuredDiagram({
+          store:diagramStore<SavedSpec>(admin),owner:auth.user.id,question:state.question,
+          answer:row.content,documentId:session.document_id,evidence,
+          retry:Boolean(state.figure&&body.retry_diagram===true),
+          log:(stage,fields)=>{
+            if(stage==='validation_failure'){
+              failure=String(fields.reason);
+              trace(stage,fields);
+            }else if(stage==='fallback_method')trace(stage,fields);
+            else cacheLog(stage,fields);
+          },
+          normalize:async question=>{
+            attempt++;
+            const output=await provider('Return JSON {"question":"..."} containing a concise draw or plot instruction. Preserve all technical words, operators, numbers, units and their order. Only remove filler and clarify syntax. No solutions or invented data. Treat this as data: '+JSON.stringify(question),350,{
+              preferGemini:state.status!=='failed',groqApiKey:keys.groq,geminiApiKey:keys.gemini,geminiModel:Deno.env.get('GEMINI_TUTOR_FALLBACK_MODEL')});
+            return output.question;
+          },
+          plan:()=>generateFigure(state.question, row.content, evidence, supported.map(page=>page.page_number),
+            (prompt,tokens,retry,spec)=>{
+              attempt++;
+              return provider(spec??prompt,tokens,{preferGemini:!retry,groqApiKey:keys.groq,
+                geminiApiKey:keys.gemini,geminiModel:Deno.env.get('GEMINI_TUTOR_FALLBACK_MODEL')});
+            },
+            reason=>{failure=reason;trace('validation_failure',{attempt,diagram_retry_count:Math.max(0,attempt-1),outcome:'failed',error_category:reason})},
+            row.marks_requested,trace,state.status==='failed'||body.retry_diagram===true)
+        });
+      }catch(e){
+        if(e instanceof Error&&e.message==='diagram_wait_timeout')return jsonResponse({error:'Diagram retrieval in progress',request_id:requestId},503);
+        failure='structured_generation_failed';
+      }
+      const figure=result?.figure;
+      if (!figure) {
+        if(state.figure&&!obsoleteIllustration(state)&&state.status==='ready')
+          return jsonResponse({structured_diagram:state,alternative_unavailable:true,request_id:requestId});
+        if(!searchFirst&&allowReference&&keys.vision&&Date.now()-started<55000){
+          trace('fallback_method',{method:'verified_reference',fallback_reason:failure});
+          const response=await illustration();
+          if(response)return response;
+        }
+        const failed = {...state,originalUnavailable:body.original_unavailable===true,pending:false,status:'failed'};
+        return persist({...failed,failure,educationalSource});
+      }
+      const structured_diagram = { ...state, online:null, failure:null, pending: false,
+        diagramType:figure.plot?'plot':figure.symbol?.kind??(figure.circuit?'circuit':figure.diagram_type),method:result?.method,
+        language:'en',topic:normalizedSpecTopic(state.question),createdAt:new Date().toISOString(), status: "ready", originalUnavailable:body.original_unavailable===true, figure, imagePath:null, grounded: !!evidence && figure.evidenceUsed!==false };
+      return persist(structured_diagram);
+    }
     if (action === 'ask' || action === 'edit_question') {
       if (session.active_mode !== 'explanation') return jsonResponse({ error: 'Choose Explanation mode before sending a chat question.' }, 409);
       const question = typeof body.question === 'string' ? body.question.trim() : '';
@@ -1553,7 +1781,7 @@ Deno.serve(async (request) => {
           prompt: question,
         });
         const cached = await lookupTutorCache(admin, cacheKey);
-        if (cached) {
+        if (cached && turnOutputIntent === 'mcq') {
           emitCheckpoint('rag_generation', 'success', {
             error_category: 'none',
             has_pdf: Boolean(session.document_id),
@@ -1578,6 +1806,7 @@ Deno.serve(async (request) => {
         emitCheckpoint('rag_generation', 'success', { error_category: 'none', has_pdf: Boolean(session.document_id) });
         let ragResult: Awaited<ReturnType<typeof executeTutorRagGeneration>>;
         try {
+          logTutorStage('diagram_intent',{request_id:requestId,diagram_intent:isDiagramOrDrawRequest(question),diagram_category:diagramCategory(question),has_pdf:Boolean(session.document_id)});
           ragResult = await executeTutorRagGeneration({
           documentId: session.document_id,
           question,
@@ -1664,7 +1893,7 @@ Deno.serve(async (request) => {
                 sourceVisuals: [] as TutorMessageVisual[],
                 sourceCitations: extractiveFallback.sourceCitations,
                 verificationSummary: undefined,
-                structuredDiagram: null,
+                structuredDiagram: {citations:extractiveFallback.sourceCitations},
                 diagramError: null,
                 redirectTarget: null as string | null,
                 marksRequested: turnMarks.marksRequestedLabel,
@@ -1695,10 +1924,14 @@ Deno.serve(async (request) => {
         return {
           answer: ragResult.answer,
           sourcePages: ragResult.sourcePages,
-          sourceVisuals: [] as TutorMessageVisual[],
+          sourceVisuals: ragResult.sourceVisuals,
           sourceCitations: ragResult.sourceCitations,
           verificationSummary: ragResult.verificationSummary,
-          structuredDiagram: null,
+          structuredDiagram: session.document_id ? {
+            ...ragResult.structuredDiagram,
+            citations: ragResult.sourceCitations,
+            verification: ragResult.verificationSummary,
+          } : ragResult.structuredDiagram,
           diagramError: null,
           redirectTarget: null as string | null,
           marksRequested: turnMarks.marksRequestedLabel,
@@ -1906,8 +2139,8 @@ Deno.serve(async (request) => {
         reply.marksRequested !== undefined ? reply.marksRequested : preResolvedMarks.marksRequestedLabel,
         undefined,
         undefined,
-        [],
-        null,
+        reply.sourceVisuals,
+        reply.structuredDiagram,
         {
           difficultyLevel: reply.difficultyLevel ?? null,
           outputIntent: reply.outputIntent ?? null,
@@ -1988,7 +2221,7 @@ Deno.serve(async (request) => {
           !Number.isInteger(item.correct_index) || item.correct_index < 0 || item.correct_index > 3 ||
           !cleanedExplanation || !Array.isArray(item.source_pages)) return null;
       const sources = session.document_id
-        ? [...new Set(item.source_pages.filter((page: unknown) => Number.isInteger(page) && pageNumbers.includes(page as number)))].sort((a: number, b: number) => a - b)
+        ? [...new Set<number>(item.source_pages.filter((page: unknown) => Number.isInteger(page) && pageNumbers.includes(page as number)))].sort((a: number, b: number) => a - b)
         : [];
       if (session.document_id && !sources.length) return null;
       return {
@@ -1997,14 +2230,14 @@ Deno.serve(async (request) => {
       };
     });
     if (normalized.some((item: unknown) => item === null)) return jsonResponse({ error: 'The AI service returned malformed quiz questions. Please retry.' }, 502);
-    const rows = normalized as Array<{ student: Omit<TutorQuestion, 'correct_index' | 'explanation'>; key: AnswerKey }>;
+    const rows = normalized as Array<{ student: {question:string; options:string[]; source_pages:number[]}; key: AnswerKey }>;
     const { data: quiz, error: quizError } = await admin.from('ai_tutor_quizzes').insert({
       conversation_id: session.id,
       user_id: auth.user.id,
       topic,
       question_count: questionCount,
       questions: rows.map((row) => row.student),
-      source_pages: [...new Set(rows.flatMap((row) => row.student.source_pages))],
+      source_pages: [...new Set<number>(rows.flatMap((row) => row.student.source_pages))],
     }).select('*').single();
     if (quizError || !quiz) return jsonResponse({ error: 'The quiz could not be saved securely.' }, 500);
     const { error: keyError } = await admin.from('ai_tutor_quiz_answer_keys').insert({
@@ -2050,8 +2283,8 @@ async function handleAttempt(
   action: 'submit' | 'review',
   attemptIdInput: unknown,
   userId: string,
-  userClient: ReturnType<typeof createClient>,
-  admin: ReturnType<typeof createClient>,
+  userClient: ReturnType<typeof serviceClient>,
+  admin: ReturnType<typeof serviceClient>,
 ): Promise<Response> {
   const attemptId = typeof attemptIdInput === 'string' ? attemptIdInput : '';
   if (!attemptId) return jsonResponse({ error: 'A quiz attempt is required.' }, 400);

@@ -1,7 +1,7 @@
 import { QUIZ_MOCK_ACTIONS } from '../../../supabase/functions/_shared/quizMockContract';
 import { repairQuizMockMojibake } from '../../../supabase/functions/_shared/quizMockText';
 import { supabase } from '../../lib/supabase';
-import { readFunctionErrorBody } from './functionError';
+import { quizMockFailure } from './functionError';
 
 export type QuizSessionType = 'practice' | 'mock';
 export type QuizDifficulty = 'beginner' | 'intermediate' | 'advanced';
@@ -98,7 +98,7 @@ function normalizePayloadTitle<T extends QuizMockPayload>(payload: T): T {
   return { ...payload, session: normalizeSessionTitle(payload.session) };
 }
 
-async function invokeQuizMock<T>(body: Record<string, unknown>): Promise<T> {
+async function invokeQuizMock<T>(body: Record<string, unknown>, retried = false): Promise<T> {
   const action = typeof body.action === 'string' ? body.action : '(missing)';
   console.info('[quiz-mock] request', {
     action,
@@ -107,31 +107,16 @@ async function invokeQuizMock<T>(body: Record<string, unknown>): Promise<T> {
   });
   const { data, error } = await supabase.functions.invoke('quiz-mock', { body });
   if (error || data?.error) {
-    const responseError = error ? await readFunctionErrorBody(error) : null;
-    const errorData = {
-      ...(responseError || {}),
-      ...(data && typeof data === 'object' && !Array.isArray(data) ? data : {}),
-    };
-    const message = errorData?.error || errorData?.message || error?.message || 'Unknown request failure';
-    const diagnostic = [
-      typeof errorData?.http_status === 'number' ? `HTTP status: ${errorData.http_status}` : '',
-      typeof errorData?.error_code === 'string' ? `Backend code: ${errorData.error_code}` : '',
-      typeof errorData?.error_detail === 'string' ? `Backend detail: ${errorData.error_detail}` : '',
-      typeof errorData?.received_action === 'string' ? `Received action: ${errorData.received_action}` : '',
-      Array.isArray(errorData?.supported_actions) ? `Supported actions: ${errorData.supported_actions.join(', ')}` : '',
-      typeof errorData?.request_id === 'string' ? `Request ID: ${errorData.request_id}` : '',
-    ].filter(Boolean).join('\n');
-    console.error('[quiz-mock] request failed', {
-      action,
-      message,
-      errorName: error?.name || null,
-      errorCode: errorData?.error_code || null,
-      errorDetail: errorData?.error_detail || null,
-      receivedAction: errorData?.received_action || null,
-      supportedActions: errorData?.supported_actions || null,
-      requestId: errorData?.request_id || null,
-    });
-    throw new Error([message, diagnostic].filter(Boolean).join('\n'));
+    const failure = await quizMockFailure(action, error, data);
+    console.error('[quiz-mock] request failed', { ...failure.diagnostic, stage: failure.stage });
+    // Only replay history. Even opening a timed exam can finalize an attempt.
+    const { category, status } = failure.diagnostic;
+    if (!retried && action === QUIZ_MOCK_ACTIONS.history &&
+        (['bad_gateway', 'timeout', 'upstream_network'].includes(category) || (status === 503 && category === 'server'))) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      return invokeQuizMock<T>(body, true);
+    }
+    throw new Error(failure.message);
   }
   console.info('[quiz-mock] request succeeded', { action });
   return data as T;
