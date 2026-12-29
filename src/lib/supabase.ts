@@ -1,18 +1,33 @@
 import { createClient } from '@supabase/supabase-js';
 
 const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : (typeof process !== 'undefined' ? process.env : {});
+const configuredSupabaseUrl = (env as Record<string, string | undefined>).VITE_SUPABASE_URL?.trim();
+const configuredAnonKey = (env as Record<string, string | undefined>).VITE_SUPABASE_ANON_KEY?.trim();
 
 export const SUPABASE_URL: string =
-  (env as Record<string, string | undefined>).VITE_SUPABASE_URL || 'https://zsbtxwiumftuknheynrh.supabase.co';
+  configuredSupabaseUrl || 'https://zsbtxwiumftuknheynrh.supabase.co';
 
 export const SUPABASE_ANON_KEY: string =
-  (env as Record<string, string | undefined>).VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.placeholder';
+  configuredAnonKey || 'missing-supabase-anon-key';
 
 // Single browser Supabase client instance across the application lifecycle
 export const supabase = createClient(
   SUPABASE_URL,
   SUPABASE_ANON_KEY,
   {
+    global: {
+      // Only planner writes need the student's IANA zone for the server-side date guard.
+      fetch(input,init){
+        const path=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url).pathname;
+        if(['POST','PATCH','PUT'].includes(init?.method || '') &&
+          /\/rest\/v1\/(exam_timetable_exams|exam_study_plans|exam_study_tasks|study_reminder_preferences)$/.test(path)){
+          const headers=new Headers(init?.headers);
+          headers.append('Prefer','timezone='+Intl.DateTimeFormat().resolvedOptions().timeZone);
+          return fetch(input,{...init,headers});
+        }
+        return fetch(input,init);
+      }
+    },
     auth: {
       persistSession: true,
       autoRefreshToken: true,
@@ -22,7 +37,7 @@ export const supabase = createClient(
 );
 
 export function isSupabaseConfigured(): boolean {
-  return true;
+  return Boolean(configuredAnonKey && !configuredAnonKey.toLowerCase().includes('placeholder'));
 }
 
 export function subscribeToConfigChanges(_listener: (configured: boolean) => void): () => void {

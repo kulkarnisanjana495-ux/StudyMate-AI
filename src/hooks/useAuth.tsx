@@ -1,3 +1,5 @@
+import {startReminders} from '../lib/reminderScheduler';
+import { disconnectDevice, syncDeviceOwner } from '../lib/studyPush';
 import React, { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
 import {
   supabase,
@@ -25,6 +27,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isConfigured, setIsConfigured] = useState<boolean>(isSupabaseConfigured());
   const [error, setError] = useState<string | null>(null);
   const [passwordRecoveryActive, setPasswordRecoveryActive] = useState<boolean>(false);
+
+  useEffect(()=>{
+    if(user?.id && isConfigured && !loading)return startReminders(user.id);
+  },[user?.id,isConfigured,loading]);
 
   const loadProfileForUser = useCallback(async (currentUser: User | null | undefined) => {
     if (!currentUser?.id) return;
@@ -107,6 +113,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setUser(currentSession?.user ?? null);
         }
 
+        void syncDeviceOwner(currentSession?.user.id).catch(()=>{});
         if (currentSession?.user) {
           await loadProfileForUser(currentSession.user);
         } else {
@@ -128,6 +135,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!isMounted) return;
 
       const safeSession = newSession ?? null;
+      if (event === 'SIGNED_OUT' || event === 'SIGNED_IN') void syncDeviceOwner(safeSession?.user.id).catch(()=>{});
       setSession(safeSession);
       setUser(safeSession?.user ?? null);
 
@@ -154,6 +162,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     try {
+      await disconnectDevice(user?.id).catch(()=>{});
       await supabase.auth.signOut();
       setUser(null);
       setSession(null);
@@ -161,7 +170,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       console.error('Sign out error:', err);
     }
-  }, []);
+  }, [user?.id]);
 
   const clearPasswordRecoveryFlag = useCallback(() => {
     setPasswordRecoveryActive(false);

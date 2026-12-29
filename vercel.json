@@ -1,7 +1,12 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/generate-study-plan.ts": { "maxDuration": 60 },
+    "api/refine-timetable.ts": { "maxDuration": 60 }
+  },
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/((?!api/|study-reminders-sw[.]js|study-icon[.]svg).*)",
       "destination": "/index.html"
     }
   ]

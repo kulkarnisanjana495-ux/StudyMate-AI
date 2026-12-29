@@ -14,3 +14,9 @@
   }
 }
 
+/* Single centered Choose File trigger */
+label input[type="file"].sr-only,
+label input[type="file"].hidden,
+.choose-file-only input[type="file"] {
+  display: none !important;
+}

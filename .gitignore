@@ -6,3 +6,14 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local environment and generated files
+.env
+.env.local
+.env.*.local
+node_modules/
+dist/
+supabase/.temp/
+.tsupgrader/
+*.bak*
+test_output.txt

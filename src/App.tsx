@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from './hooks/useAuth';
 import { ThemeProvider } from './hooks/useTheme';
 import { AppLayout } from './layouts/AppLayout';
 import { ProtectedRoute } from './components/ProtectedRoute';
+import { ExamPreparationErrorBoundary } from './components/ExamPreparationErrorBoundary';
 
 // Pages
 import { LandingPage } from './pages/LandingPage';
@@ -17,6 +18,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { CompleteProfilePage } from './pages/CompleteProfilePage';
 import { ModuleFeaturePage } from './pages/ModuleFeaturePage';
+import { ExamPreparationPage } from './pages/ExamPreparationPage';
 
 // Route listener to automatically route password recovery tokens
 function AuthEventListener() {
@@ -80,6 +82,16 @@ export default function App() {
                 element={
                   <ProtectedRoute allowIncomplete>
                     <ProfilePage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/modules/exam-prep"
+                element={
+                  <ProtectedRoute>
+                    <ExamPreparationErrorBoundary>
+                      <ExamPreparationPage />
+                    </ExamPreparationErrorBoundary>
                   </ProtectedRoute>
                 }
               />
