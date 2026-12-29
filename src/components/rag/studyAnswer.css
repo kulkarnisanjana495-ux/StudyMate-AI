@@ -1,0 +1,16 @@
+.study-answer{min-width:0;overflow-wrap:anywhere;line-height:1.7}
+.study-answer>*+*{margin-top:.85rem}
+.study-answer :is(h1,h2,h3,h4,h5,h6){font-weight:700;line-height:1.35;margin-top:1.1rem}
+.study-answer h1{font-size:1.4em}.study-answer h2{font-size:1.25em}.study-answer h3{font-size:1.12em}
+.study-answer ul{list-style:disc}.study-answer ol{list-style:decimal}
+.study-answer :is(ul,ol){padding-left:1.6rem}.study-answer li{margin:.3rem 0}
+.study-answer table{min-width:100%;text-align:left}.study-answer th{background:#64748b20}
+.study-answer pre,.study-answer .katex-display{overflow-x:auto;max-width:100%}
+.study-answer pre{background:#101827;color:#e2e8f0;padding:1rem;border-radius:.7rem;white-space:pre}
+.study-answer :not(pre)>code{background:#64748b20;border-radius:.25rem;padding:.1em .3em}
+.study-answer .hljs-keyword,.study-answer .hljs-built_in{color:#c4b5fd}
+.study-answer .hljs-string,.study-answer .hljs-number{color:#86efac}
+.study-answer .hljs-title{color:#7dd3fc}.study-answer .hljs-comment{color:#cbd5e1}
+.study-actions{display:flex;flex-wrap:wrap;gap:.5rem;font-size:.8rem;align-items:center}
+.study-actions button{border:1px solid #94a3b880;padding:.4rem .6rem;border-radius:.5rem;cursor:pointer}
+.study-actions button:hover{background:#6366f122}

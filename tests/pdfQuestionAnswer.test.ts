@@ -1,3 +1,4 @@
+import {resetProviderHealth} from '../server/pdfLearning/providers';
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { POST } from '../api/pdf-learning/answer';
@@ -39,9 +40,15 @@ const originalConsoleError = console.error;
 const originalConsoleWarn = console.warn;
 const originalConsoleInfo = console.info;
 const savedEnv = {
+  PDF_RAG_TEST_ADAPTER:process.env.PDF_RAG_TEST_ADAPTER,
+  PDF_RAG_V2_ENABLED:process.env.PDF_RAG_V2_ENABLED,
+  PDF_RAG_EDGE_ENABLED:process.env.PDF_RAG_EDGE_ENABLED,
+  NVIDIA_API:process.env.NVIDIA_API,
   GEMINI_API_KEY: process.env.GEMINI_API_KEY,
   GROQ_API_KEY: process.env.GROQ_API_KEY,
   GROQ_API_KEY1: process.env.GROQ_API_KEY1,
+  GROQ_API_KEY2: process.env.GROQ_API_KEY2,
+  GROQ_VISION_MODEL: process.env.GROQ_VISION_MODEL,
   NODE_ENV: process.env.NODE_ENV,
   VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
   VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
@@ -90,6 +97,7 @@ function dbmsModelSearchResults(query: string): unknown[] {
 }
 
 afterEach(() => {
+  resetProviderHealth();
   globalThis.fetch = originalFetch;
   console.error = originalConsoleError;
   console.warn = originalConsoleWarn;
@@ -134,7 +142,7 @@ test('a concise two-mark answer receives a complete server-generated distributio
     figure_number: '',
   }), 2, false, []);
 
-  assert.deepEqual(parsed.marks_allocation, [{ point: 'Answer', marks: 2 }]);
+  assert.deepEqual(parsed.marks_allocation, [{ point: 'A stack stores function calls during recursion', marks: 2 }]);
   assert.match(formatPdfAnswer(parsed, 2), /\| \*\*Total\*\* \| \*\*2\*\* \|/);
 });
 
@@ -210,6 +218,8 @@ function installRequestStubs(modelText: string, finishReason = 'STOP', options: 
   groqResponses?: Array<{ status?: number; body: unknown; headers?: Record<string, string> }>;
   historyInsertError?: { code: string; message: string };
 } = {}) {
+  process.env.PDF_RAG_TEST_ADAPTER='local';
+  process.env.PDF_RAG_EDGE_ENABLED='false';
   process.env.GEMINI_API_KEY = 'test-key-never-sent-to-a-network';
   process.env.GROQ_API_KEY1 = 'test-groq-key-never-sent-to-a-network';
   process.env.VITE_SUPABASE_URL = 'https://test-project.supabase.co';
@@ -284,6 +294,7 @@ function installRequestStubs(modelText: string, finishReason = 'STOP', options: 
       });
     }
     if (url.pathname === '/rest/v1/pdf_question_history' && method === 'PATCH') {
+      if(url.searchParams.has('select')) return Response.json({id:'44444444-4444-4444-8444-444444444444'});
       return new Response(null, { status: 204 });
     }
     throw new Error(`Unexpected test request: ${method} ${url.pathname}`);
@@ -513,7 +524,7 @@ test('a truncated Gemini response is rejected without another generation request
 test('valid structured answer preserves marks and retrieved page citations', async () => {
   const calls = installRequestStubs(JSON.stringify({
     supported: true,
-    answer: 'The PDF explains the topic clearly.',
+    answer: 'The PDF explains the topic clearly. Relevant source excerpts cover page three and page four.',
     marks_allocation: [{ point: 'PDF explanation', marks: 10 }],
   }));
 
@@ -536,7 +547,7 @@ test('valid structured answer preserves marks and retrieved page citations', asy
   assert.ok(modelCall.body?.includes('Question (10 marks)'));
   const modelRequest = JSON.parse(modelCall.body || '{}');
   assert.equal(modelRequest.generationConfig?.thinkingConfig?.thinkingLevel, 'LOW');
-  assert.equal(modelRequest.generationConfig?.maxOutputTokens, 2200);
+  assert.equal(modelRequest.generationConfig?.maxOutputTokens, 4000);
   assert.equal(modelRequest.generationConfig?.responseSchema?.properties?.coverage_points, undefined);
   assert.equal(modelRequest.generationConfig?.responseSchema?.properties?.marks_allocation, undefined);
   assert.equal(calls.filter((call) => call.url.hostname === 'api.groq.com').length, 0);
@@ -999,16 +1010,18 @@ test('large retrieval results are de-duplicated and bounded as whole chunks acro
     content: `Relevant PDF evidence block ${index}. ${String.fromCharCode(65 + index % 26)} `.repeat(25),
     score: 1 - index / 100,
   }));
-  const calls = installRequestStubs(JSON.stringify({ supported: true, answer: 'A comprehensive answer based on several pages.', marks_allocation: [{ point: 'Comprehensive explanation', marks: 15 }] }), 'STOP', {
+  const calls = installRequestStubs(JSON.stringify({ supported: true, answer: 'Relevant PDF evidence block 0 and evidence block 3 describe the full process.', marks_allocation: [{ point: 'Comprehensive explanation', marks: 15 }] }), 'STOP', {
     searchResults: () => manyChunks,
   });
   const response = await callAnswerEndpoint(15, 'Explain the full process in detail');
   const payload = await response.json();
   const modelRequest = JSON.parse(calls.find((call) => call.url.hostname === 'generativelanguage.googleapis.com')?.body || '{}');
-  const prompt = modelRequest.contents;
+  const prompt = modelRequest.contents[0].parts[0].text;
   assert.equal(response.status, 200);
-  assert.ok(prompt.length < 12_000);
-  assert.ok(payload.source_pages.length <= 6);
+  assert.ok(prompt.length < 28_000);
+  assert.ok(prompt.includes('Relevant PDF evidence block 0'));
+  assert.ok(!prompt.includes('Relevant PDF evidence block 29'));
+  assert.ok(payload.source_pages.length <= 7);
   assert.ok(payload.source_pages.length > 1);
 });
 
@@ -1082,7 +1095,7 @@ test('development retrieval logs compare candidate and selected coordinates with
     searchResults: () => candidates,
   });
 
-  const response = await callAnswerEndpoint(5, question);
+  const response = await callAnswerEndpoint(2, question);
   const diagnostic = infoLogs.find(([message]) => message === '[pdf-learning] PDF retrieval selection diagnostic')?.[1] as {
     candidateCountBeforeSelection: number;
     selectedChunkCount: number;
@@ -1186,9 +1199,10 @@ test('Groq fallback produces a strict-schema answer after Gemini fails', async (
     diagram_available: 'boolean',
     diagram_page: 'integer',
     figure_number: 'string',
+    diagram_box: 'string',
   });
   assert.equal(groqBody.reasoning_effort, undefined);
-  assert.equal(groqBody.max_completion_tokens, 768);
+  assert.equal(groqBody.max_completion_tokens, 4000);
   assert.equal('generationConfig' in groqBody, false);
   assert.equal('responseSchema' in groqBody, false);
   assert.equal('responseMimeType' in groqBody, false);
@@ -1215,10 +1229,10 @@ test('Groq 429 is not retried after Gemini fails', async () => {
   const payload = await response.json();
   const groqCalls = calls.filter((call) => call.url.hostname === 'api.groq.com');
   assert.equal(response.status, 503);
-  assert.match(payload.error, /Gemini is temporarily unavailable.*Groq fallback could not complete/);
+  assert.match(payload.error, /A verified PDF answer is temporarily unavailable/);
   assert.equal(groqCalls.length, 1);
   assert.equal(calls.filter((call) => call.url.hostname === 'generativelanguage.googleapis.com').length, 1);
-  assert.equal(JSON.parse(groqCalls[0].body || '{}').max_completion_tokens, 384);
+  assert.equal(JSON.parse(groqCalls[0].body || '{}').max_completion_tokens, 1024);
   assert.match(JSON.stringify(warnLogs), /rate_limit_exceeded/);
   assert.match(JSON.stringify(warnLogs), /"providerMessage":"Rate limit reached"/);
   assert.doesNotMatch(payload.error, /organization|seconds|rate limit/i);
@@ -1461,9 +1475,8 @@ test('Gemini failure falls back to one Groq completion', async () => {
   assert.equal(calls.filter((call) => call.url.pathname === '/rest/v1/pdf_question_history' && call.method === 'POST').length, 1);
 });
 
-test('Groq fallback output missing schema fields is rejected', async () => {
+test('Groq fallback output missing required support flag is rejected', async () => {
   const incompleteOutput = JSON.stringify({
-    supported: true,
     answer: 'The PDF explains the concept with sufficient detail.',
     coverage_points: ['concept'],
   });
@@ -1492,8 +1505,8 @@ test('Groq fallback output missing schema fields is rejected', async () => {
   assert.equal(response.status, 503);
   assert.equal(groqCalls.length, 1);
   assert.equal(geminiCalls.length, 1);
-  assert.equal(JSON.parse(groqCalls[0].body || '{}').max_completion_tokens, 640);
-  assert.match(payload.error, /Groq fallback could not complete/);
+  assert.equal(JSON.parse(groqCalls[0].body || '{}').max_completion_tokens, 2000);
+  assert.match(payload.error, /A verified PDF answer is temporarily unavailable/);
   const historyUpdate = calls.find((call) => call.url.pathname === '/rest/v1/pdf_question_history' && call.method === 'PATCH');
   assert.match(historyUpdate?.body || '', /"status":"failed"/);
 });
@@ -1502,6 +1515,7 @@ test('Groq accepts validated answers containing escaped quotes and newlines', as
   const answer = 'The PDF states: "energy is conserved."\nIt then explains the process in two steps.';
   const calls = installRequestStubs('unused', 'STOP', {
     geminiStatus: 503,
+    searchResults:()=>['Energy is conserved.', 'The process has two steps.', 'Geology studies rocks.'].map((content,i)=>({content,page_number:3+i,chunk_index:0,score:1})),
     groqText: JSON.stringify({ supported: true, answer, marks_allocation: [{ point: 'Energy conservation and process', marks: 10 }] }),
   });
 
@@ -1512,7 +1526,7 @@ test('Groq accepts validated answers containing escaped quotes and newlines', as
   assert.match(payload.answer, new RegExp(answer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.deepEqual(payload.source_pages.map((source: { page: number }) => source.page), [3, 4]);
   const requestBody = JSON.parse(calls.find((call) => call.url.hostname === 'api.groq.com')?.body || '{}');
-  assert.equal(requestBody.max_completion_tokens, 768);
+  assert.equal(requestBody.max_completion_tokens, 4000);
 });
 
 test('Groq schema rejection after Gemini failure is not retried', async () => {
@@ -1526,7 +1540,7 @@ test('Groq schema rejection after Gemini failure is not retried', async () => {
   const payload = await response.json();
 
   assert.equal(response.status, 503);
-  assert.match(payload.error, /Gemini is temporarily unavailable.*Groq fallback could not complete/);
+  assert.match(payload.error, /A verified PDF answer is temporarily unavailable/);
   assert.equal(calls.filter((call) => call.url.hostname === 'api.groq.com').length, 1);
   assert.equal(calls.filter((call) => call.url.hostname === 'generativelanguage.googleapis.com').length, 1);
   const failedUpdate = calls.find((call) => call.url.pathname === '/rest/v1/pdf_question_history' && call.method === 'PATCH');
@@ -1587,6 +1601,7 @@ test('Groq JSON validation diagnostics classify missing fields and incorrect typ
   ];
 
   for (const item of cases) {
+    resetProviderHealth();
     installRequestStubs('unused', 'STOP', {
       geminiStatus: 429,
       groqStatus: 400,
@@ -1689,6 +1704,7 @@ test('Groq failed_generation structure distinguishes short JSON prefixes, tags, 
 
   for (const item of cases) {
     errorLogs.length = 0;
+    resetProviderHealth();
     installRequestStubs('unused', 'STOP', {
       geminiStatus: 503,
       groqStatus: 400,
@@ -1737,7 +1753,7 @@ test('invalid Groq fallback output is rejected without another attempt', async (
   const payload = await response.json();
 
   assert.equal(response.status, 503);
-  assert.match(payload.error, /Gemini is temporarily unavailable.*Groq fallback could not complete/);
+  assert.match(payload.error, /A verified PDF answer is temporarily unavailable/);
   assert.equal(calls.filter((call) => call.url.hostname === 'api.groq.com').length, 1);
   assert.equal(calls.filter((call) => call.url.hostname === 'generativelanguage.googleapis.com').length, 1);
   assert.equal(calls.filter((call) => call.url.pathname === '/rest/v1/pdf_question_history' && call.method === 'POST').length, 1);
@@ -1778,8 +1794,8 @@ test('truncated Groq fallback output is rejected without another provider attemp
   assert.equal(response.status, 503);
   assert.equal(groqCalls.length, 1);
   assert.equal(geminiCalls.length, 1);
-  assert.equal(JSON.parse(groqCalls[0].body || '{}').max_completion_tokens, 640);
-  assert.match(payload.error, /Groq fallback could not complete/);
+  assert.equal(JSON.parse(groqCalls[0].body || '{}').max_completion_tokens, 2000);
+  assert.match(payload.error, /A verified PDF answer is temporarily unavailable/);
   assert.match(historyUpdate?.body || '', /"status":"failed"/);
 });
 
@@ -1809,12 +1825,12 @@ test('Groq finish_reason length is rejected without another provider request', a
   const diagnosticText = JSON.stringify(diagnosticLogs);
 
   assert.equal(response.status, 503);
-  assert.match((await response.json()).error, /Groq fallback could not complete/);
+  assert.match((await response.json()).error, /A verified PDF answer is temporarily unavailable/);
   assert.equal(geminiCalls.length, 1);
-  assert.equal(request.max_completion_tokens, 640);
+  assert.equal(request.max_completion_tokens, 2000);
   assert.match(diagnosticText, /"finishReason":"length"/);
   assert.match(diagnosticText, /"completionTokens":640/);
-  assert.match(diagnosticText, /"configuredOutputTokenLimit":640/);
+  assert.match(diagnosticText, /"configuredOutputTokenLimit":2000/);
   assert.match(diagnosticText, /"validationFailureCategory":"incomplete_generation_length"/);
   assert.equal(groqCalls.length, 1);
 });
@@ -1841,7 +1857,7 @@ test('Groq truncation is not repaired when Gemini fallback fails', async () => {
 
   assert.equal(response.status, 503);
   assert.equal(groqCalls.length, 1);
-  assert.match(payload.error, /Gemini is temporarily unavailable.*Groq fallback could not complete/);
+  assert.match(payload.error, /A verified PDF answer is temporarily unavailable/);
   assert.equal(calls.filter((call) => call.url.hostname === 'generativelanguage.googleapis.com').length, 1);
   assert.match(historyUpdate?.body || '', /"status":"failed"/);
   assert.doesNotMatch(historyUpdate?.body || '', /"status":"answered"/);
@@ -1865,7 +1881,7 @@ test('Groq OTPM 429 is attempted once and failed history is not saved as answere
   const historyUpdate = calls.find((call) => call.url.pathname === '/rest/v1/pdf_question_history' && call.method === 'PATCH');
 
   assert.equal(response.status, 503);
-  assert.match(payload.error, /Gemini is temporarily unavailable.*Groq fallback could not complete/);
+  assert.match(payload.error, /A verified PDF answer is temporarily unavailable/);
   assert.equal(groqCalls.length, 1);
   assert.equal(calls.filter((call) => call.url.hostname === 'generativelanguage.googleapis.com').length, 1);
   assert.match(JSON.stringify(warningLogs), /tokens_per_minute/);
@@ -1874,34 +1890,27 @@ test('Groq OTPM 429 is attempted once and failed history is not saved as answere
   assert.doesNotMatch(historyUpdate?.body || '', /"status":"answered"/);
 });
 
-test('Gemini authentication failure is returned after one Groq fallback attempt', async () => {
+test('authentication failure is sanitized after all configured attempts', async () => {
   const calls = installRequestStubs('unused', 'STOP', { geminiStatus: 401 });
 
   const response = await callAnswerEndpoint();
   const payload = await response.json();
 
-  assert.equal(response.status, 502);
-  assert.match(payload.error, /Gemini authentication or API access failed/);
+  assert.equal(response.status, 503);
+  assert.match(payload.error, /A verified PDF answer is temporarily unavailable/);
   assert.ok(calls.findIndex((call) => call.url.hostname === 'generativelanguage.googleapis.com') <
     calls.findIndex((call) => call.url.hostname === 'api.groq.com'));
   assert.equal(calls.filter((call) => call.url.pathname === '/rest/v1/pdf_question_history' && call.method === 'POST').length, 1);
 });
 
-test('PDF RAG requires GROQ_API_KEY1 and does not use the legacy Groq key', async () => {
-  const calls = installRequestStubs('unused', 'STOP', { geminiStatus: 503 });
-  process.env.GROQ_API_KEY = 'legacy-key-must-not-be-used';
+test('unnumbered Groq key works when no numbered key exists', async()=>{
+  const calls=installRequestStubs('unused','STOP',{geminiStatus:503,groqText:JSON.stringify({supported:true,answer:'Relevant source excerpt for page three.'})});
+  process.env.GROQ_API_KEY='legacy-fixture';
   delete process.env.GROQ_API_KEY1;
-  const infoLogs: unknown[][] = [];
-  console.info = (...args: unknown[]) => infoLogs.push(args);
-
-  const response = await callAnswerEndpoint();
-  const payload = await response.json();
-
-  assert.equal(response.status, 503);
-  assert.match(payload.error, /Gemini is temporarily unavailable/);
-  assert.equal(calls.filter((call) => call.url.hostname === 'api.groq.com').length, 0);
-  assert.match(JSON.stringify(infoLogs), /"apiKeyConfigured":false/);
-  assert.equal(calls.filter((call) => call.url.hostname === 'generativelanguage.googleapis.com').length, 1);
+  const response=await callAnswerEndpoint();
+  assert.equal(response.status,200);
+  assert.equal(calls.find(c=>c.url.hostname==='api.groq.com')?.authorization,'Bearer legacy-fixture');
+  assert.doesNotMatch(await response.text(),/legacy-fixture/);
 });
 
 test('Groq failure followed by Gemini failure returns a clear error and keeps one history row', async () => {
@@ -1918,7 +1927,7 @@ test('Groq failure followed by Gemini failure returns a clear error and keeps on
   const payload = await response.json();
 
   assert.equal(response.status, 503);
-  assert.match(payload.error, /Gemini is temporarily unavailable.*Groq fallback could not complete/);
+  assert.match(payload.error, /A verified PDF answer is temporarily unavailable/);
   assert.doesNotMatch(payload.error, /HTTP|invalid_request_error|schema configuration/i);
   assert.match(JSON.stringify(diagnosticLogs), /"status":400/);
   assert.match(JSON.stringify(diagnosticLogs), /"code":"invalid_request_error"/);
@@ -1988,7 +1997,7 @@ test('MAX_TOKENS response is rejected and recorded as failed instead of parsing 
   const payload = await response.json();
 
   assert.equal(response.status, 503);
-  assert.match(payload.error, /Gemini is temporarily unavailable.*Groq fallback could not complete/);
+  assert.match(payload.error, /A verified PDF answer is temporarily unavailable/);
   const historyUpdate = calls.find((call) => call.url.pathname === '/rest/v1/pdf_question_history' && call.method === 'PATCH');
   assert.ok(historyUpdate);
   assert.match(historyUpdate.body || '', /"status":"failed"/);
@@ -2005,7 +2014,7 @@ for (const marks of [2, 5, 10, 3, 7, 8, 15, 20]) {
     const request = JSON.parse(call.body || '{}');
     assert.ok(call.body?.includes('Question (' + marks + ' marks)'));
     assert.ok(call.body?.includes('Answer for exactly ' + marks + ' marks'));
-    assert.equal(request.generationConfig.maxOutputTokens, marks === 2 ? 500 : marks === 5 ? 1100 : marks === 10 ? 2200 : Math.min(8192, Math.max(900, marks * 300)));
+    assert.equal(request.generationConfig.maxOutputTokens, Math.min(8192, Math.max(1024, marks * 400)));
     const insert = calls.find((item) => item.url.pathname === '/rest/v1/pdf_question_history' && item.method === 'POST');
     const insertedHistory = JSON.parse(insert?.body || '{}');
     assert.equal(insertedHistory.marks, marks);
@@ -2026,7 +2035,7 @@ test('custom marks reach Groq after Gemini fallback and are saved once', async (
   assert.match(payload.answer, /^A detailed answer for seven marks\./);
   assert.ok(groqCall);
   const groqRequest = JSON.parse(groqCall.body || '{}');
-  assert.equal(groqRequest.max_completion_tokens, 768);
+  assert.equal(groqRequest.max_completion_tokens, 2800);
   assert.ok(groqRequest.messages[1].content.includes('Question (7 marks)'));
   assert.ok(groqRequest.messages[1].content.includes('Answer for exactly 7 marks'));
   const inserts = calls.filter((item) => item.url.pathname === '/rest/v1/pdf_question_history' && item.method === 'POST');
@@ -2045,7 +2054,7 @@ test('six-mark answers use a proportional token budget and concise depth instruc
   const prompt = groqRequest.messages[1].content;
 
   assert.equal(response.status, 200);
-  assert.equal(groqRequest.max_completion_tokens, 768);
+  assert.equal(groqRequest.max_completion_tokens, 2400);
   assert.match(prompt, /Answer for exactly 6 marks/);
   assert.match(prompt, /complete explanation of every required evidence-backed concept/);
 });
@@ -2207,11 +2216,11 @@ test('numbered relevant later-page figure is returned as a text reference and ci
   assert.ok(payload.source_pages.some((source: { page: number }) => source.page === 4));
   const provider = calls.find((item) => item.url.hostname === 'generativelanguage.googleapis.com');
   const request = JSON.parse(provider?.body || '{}');
-  assert.equal(request.contents[0].parts.filter((part: { inlineData?: unknown }) => part.inlineData).length, 3);
+  assert.equal(request.contents[0].parts.filter((part: { inlineData?: unknown }) => part.inlineData).length, 1);
   assert.match(request.contents[0].parts[0].text, /inspect attached pages[^\n]*2/);
   assert.match(request.contents[0].parts[0].text, /inspect attached pages[^\n]*4/);
   const saved = calls.find((item) => item.url.pathname === '/rest/v1/pdf_question_history' && item.method === 'PATCH');
-  assert.doesNotMatch(saved?.body || '', /"diagram"\s*:/);
+  assert.equal(JSON.parse(saved?.body || '{}').source_pages.find((source:{page:number})=>source.page===4).diagram.figure,'2.1');
 });
 
 test('unavailable requested diagram adds the exact required message without inventing a reference', async () => {
@@ -2220,7 +2229,7 @@ test('unavailable requested diagram adds the exact required message without inve
   const response = await callAnswerEndpoint(5, 'Explain the concept with a diagram');
   const payload = await response.json();
   assert.equal(response.status, 200);
-  assert.ok(payload.answer.includes('Diagram is not available in the pdf you provided'));
+  assert.ok(payload.answer.includes('No relevant diagram could be verified in the inspected PDF pages.'));
   assert.equal(calls.some((call) => call.url.pathname.includes('/storage/v1/object/')), true);
   assert.doesNotMatch(payload.answer, /Refer to (?:Figure|the diagram)/);
 });
@@ -2246,11 +2255,12 @@ test('text-only fixture produces the exact no-diagram message', async () => {
   const response = await callAnswerEndpoint(5, 'Explain an unrelated diagram topic');
   const payload = await response.json();
   assert.equal(response.status, 200);
-  assert.ok(payload.answer.includes('Diagram is not available in the pdf you provided'));
+  assert.ok(payload.answer.includes('No relevant diagram could be verified in the inspected PDF pages.'));
   assert.ok(calls.some((call) => call.url.hostname === 'generativelanguage.googleapis.com'));
 });
 
 test('Groq fallback receives page images and validates the same marks allocation', async () => {
+  process.env.GROQ_VISION_MODEL='fixture-vision';
   const output = { supported: true, answer: 'The diagram shows the sequence.', marks_allocation: [{ point: 'Sequence', marks: 5 }], diagram_requested: true, diagram_available: true, diagram_page: 3, figure_number: '' };
   const calls = installRequestStubs('unused', 'STOP', { geminiStatus: 503, groqText: JSON.stringify(output) });
   const response = await callAnswerEndpoint(5, 'Draw the diagram and explain the sequence');
@@ -2260,7 +2270,7 @@ test('Groq fallback receives page images and validates the same marks allocation
   assert.equal(response.status, 200);
   assert.match(payload.answer, /\*\*Marks Distribution\*\*/);
   assert.match(payload.answer, /\| \*\*Total\*\* \| \*\*5\*\* \|/);
-  assert.equal(request.model, 'qwen/qwen3.8-27b');
+  assert.equal(request.model, 'fixture-vision');
   assert.ok(request.messages[1].content.some((part: { type: string }) => part.type === 'image_url'));
   assert.equal(calls.filter((call) => call.url.hostname === 'generativelanguage.googleapis.com').length, 1);
   assert.ok(calls.findIndex((call) => call.url.hostname === 'generativelanguage.googleapis.com') <
@@ -2398,7 +2408,7 @@ test('Gemini request uses the increased 25-second timeout', async () => {
   const geminiCall = calls.find((call) => call.url.hostname === 'generativelanguage.googleapis.com');
   assert.ok(geminiCall);
   const geminiRequest = JSON.parse(geminiCall.body || '{}');
-  assert.equal(geminiRequest.generationConfig?.maxOutputTokens, 1100);
+  assert.equal(geminiRequest.generationConfig?.maxOutputTokens, 2000);
 });
 
 test('a noun-phrase list item with an indented continuation is accepted', () => {
@@ -2570,16 +2580,16 @@ test('organization-level Groq cooldown suppresses fallback calls after Gemini fa
   });
   const first = await callAnswerEndpoint(10, 'Explain the source topic');
   assert.equal(first.status, 503);
-  assert.match((await first.json()).error, /Gemini is temporarily unavailable.*Groq fallback could not complete/);
+  assert.match((await first.json()).error, /A verified PDF answer is temporarily unavailable/);
 
   const secondCalls = installRequestStubs('unused', 'STOP', { geminiStatus: 503 });
   const second = await callAnswerEndpoint(10, 'Explain another source topic');
   assert.equal(second.status, 503);
-  assert.match((await second.json()).error, /Gemini is temporarily unavailable.*Groq fallback could not complete/);
+  assert.match((await second.json()).error, /A verified PDF answer is temporarily unavailable/);
   assert.equal(calls.filter((call) => call.url.hostname === 'api.groq.com').length, 1);
   assert.equal(secondCalls.filter((call) => call.url.hostname === 'api.groq.com').length, 0);
   assert.equal(calls.filter((call) => call.url.hostname === 'generativelanguage.googleapis.com').length, 1);
-  assert.equal(secondCalls.filter((call) => call.url.hostname === 'generativelanguage.googleapis.com').length, 1);
+  assert.equal(secondCalls.filter((call) => call.url.hostname === 'generativelanguage.googleapis.com').length, 0, 'Gemini also cools down after a 503');
 });
 
 test('diagnoseTruncatedEndingReason distinguishes trailing ellipsis from dangling final line without content', () => {
@@ -2616,7 +2626,7 @@ test('diagnoseTruncatedEndingReason reports sub-reasons only for truncated_endin
   }
 });
 
-test('validator false positives: complete sentences ending in dangling words are currently rejected (behaviour unchanged)', () => {
+test('distinguishes grammatical short sentences from incomplete endings', () => {
   const falsePositives = [
     "That's what it's used for.",
     'It depends.',
@@ -2626,11 +2636,11 @@ test('validator false positives: complete sentences ending in dangling words are
     'This explanation continues with',
   ];
   for (const answer of falsePositives) {
-    assert.equal(hasIncompletePdfAnswerMarkdown(answer), 'truncated_ending');
+    assert.equal(hasIncompletePdfAnswerMarkdown(answer), ['The answer is.', 'This explanation continues with'].includes(answer)?'truncated_ending':null);
   }
 });
 
-test('parsePdfAnswer rejects complete sentences ending in dangling words as incomplete_markdown_truncated_ending (behaviour unchanged)', () => {
+test('parsePdfAnswer preserves complete concise statements', () => {
   const base = {
     supported: true,
     diagram_requested: false,
@@ -2639,10 +2649,7 @@ test('parsePdfAnswer rejects complete sentences ending in dangling words as inco
     figure_number: '',
   };
   for (const answer of ["That's what it's used for.", 'It depends.', 'Yes, it can.']) {
-    assert.throws(
-      () => parsePdfAnswer(JSON.stringify({ ...base, answer }), 2, false, []),
-      /incomplete_markdown_truncated_ending/,
-    );
+    assert.equal(parsePdfAnswer(JSON.stringify({...base,answer}),2,false,[]).answer,answer);
   }
 });
 
@@ -2732,44 +2739,49 @@ test('formatAnswerContext keeps adjacent same-page chunks separate when overlap 
 });
 
 test('Groq primary key success', async () => {
+  delete process.env.GROQ_API_KEY;
   const calls = installRequestStubs(JSON.stringify({ supported: true, answer: 'Primary Groq answer.' }), 'STOP', {
+    geminiStatus:503,
     groqText: JSON.stringify({ supported: true, answer: 'Primary Groq answer.' }),
   });
   const response = await callAnswerEndpoint();
   const payload = await response.json();
   assert.equal(response.status, 200);
-  assert.match(payload.answer, /^Primary Groq answer\\./);
+  assert.match(payload.answer, /^Primary Groq answer\./);
   const groqCalls = calls.filter((call) => call.url.hostname === 'api.groq.com');
   assert.equal(groqCalls.length, 1);
 });
 
 test('Groq primary key rate limit followed by secondary-key fallback', async () => {
+  process.env.GROQ_API_KEY2='secondary-fixture';
   const calls = installRequestStubs('unused', 'STOP', {
     geminiStatus: 503,
-    groqResponses: [{ status: 429, headers: { 'retry-after': '0' }, body: { error: { message: 'rate limit', code: 'org_rate_limit_exceeded' } } }, { status: 200, body: JSON.stringify({ supported: true, answer: 'Secondary Groq answer.' }) }],
+    groqResponses: [{ status: 429, headers: { 'retry-after': '0' }, body: { error: { message: 'rate limit', code: 'org_rate_limit_exceeded' } } }, {body:{choices:[{finish_reason:'stop',message:{content:JSON.stringify({supported:true,answer:'Secondary Groq answer.'})}}]}}],
   });
   const response = await callAnswerEndpoint(5);
   const payload = await response.json();
   assert.equal(response.status, 200);
-  assert.match(payload.answer, /^Secondary Groq answer\\./);
+  assert.match(payload.answer, /^Secondary Groq answer\./);
   const groqCalls = calls.filter((call) => call.url.hostname === 'api.groq.com');
   assert.equal(groqCalls.length, 2); // first key hit rate limit, second key succeeded
 });
 
 test('Groq primary key authentication failure followed by secondary-key fallback', async () => {
+  process.env.GROQ_API_KEY2='secondary-fixture';
   const calls = installRequestStubs('unused', 'STOP', {
     geminiStatus: 503,
-    groqResponses: [{ status: 401, body: JSON.stringify({ error: { message: 'invalid key' } }) }, { status: 200, body: JSON.stringify({ supported: true, answer: 'Fallback Groq answer.' }) }],
+    groqResponses: [{ status: 401, body: JSON.stringify({ error: { message: 'invalid key' } }) }, {body:{choices:[{finish_reason:'stop',message:{content:JSON.stringify({supported:true,answer:'Fallback Groq answer.'})}}]}}],
   });
   const response = await callAnswerEndpoint(5);
   const payload = await response.json();
   assert.equal(response.status, 200);
-  assert.match(payload.answer, /^Fallback Groq answer\\./);
+  assert.match(payload.answer, /^Fallback Groq answer\./);
   const groqCalls = calls.filter((call) => call.url.hostname === 'api.groq.com');
   assert.equal(groqCalls.length, 2); // first key failed auth, second key succeeded
 });
 
 test('Groq both keys failing', async () => {
+  process.env.GROQ_API_KEY2='secondary-fixture';
   const calls = installRequestStubs('unused', 'STOP', {
     geminiStatus: 503,
     groqResponses: [{ status: 401, body: JSON.stringify({ error: { message: 'invalid key' } }) }, { status: 401, body: JSON.stringify({ error: { message: 'invalid key' } }) }],
@@ -2786,12 +2798,13 @@ test('Groq missing secondary key', async () => {
   process.env.GROQ_API_KEY1 = 'test-primary-key';
   delete process.env.GROQ_API_KEY2;
   const calls = installRequestStubs(JSON.stringify({ supported: true, answer: 'Primary only answer.' }), 'STOP', {
+    geminiStatus:503,
     groqText: JSON.stringify({ supported: true, answer: 'Primary only answer.' }),
   });
   const response = await callAnswerEndpoint();
   const payload = await response.json();
   assert.equal(response.status, 200);
-  assert.match(payload.answer, /^Primary only answer\\./);
+  assert.match(payload.answer, /^Primary only answer\./);
   // Restore environment
   process.env.GROQ_API_KEY1 = originalGroqApiKey1;
   const groqCalls = calls.filter((call) => call.url.hostname === 'api.groq.com');
@@ -2800,12 +2813,198 @@ test('Groq missing secondary key', async () => {
 
 test('Groq no key switching for json_validate_failed', async () => {
   const calls = installRequestStubs(JSON.stringify({ supported: true, answer: 'Answer with json_validate_failed.' }), 'STOP', {
-    groqText: JSON.stringify({ supported: true, answer: 'Answer with json_validate_failed.' }),
+    geminiStatus:503,groqStatus:400,groqErrorCode:'json_validate_failed',
   });
   // json_validate_failed should not trigger key switch - only one attempt
   const response = await callAnswerEndpoint();
-  // Should fail with 502 or 503 since json_validate_failed is not retryable
-  assert.equal(response.status, 502);
+  assert.equal(response.status, 503);
   const groqCalls = calls.filter((call) => call.url.hostname === 'api.groq.com');
   assert.equal(groqCalls.length, 1); // only one key attempted, no switch
+});
+
+test('explicit topic switch discards the previous topic in search and prompt',async()=>{
+  const calls=installRequestStubs(JSON.stringify({supported:true,answer:'Selection Sort finds a minimum.'}),'STOP',{
+    searchResults:()=>[{page_number:7,chunk_index:0,content:'Selection Sort finds a minimum.',score:1}]
+  });
+  const response=await callAnswerEndpoint(5,'Give the algorithm for Selection Sort',{followUpToQuestion:'Explain Bubble Sort',followUpToAnswer:'Bubble Sort swaps adjacent values.'});
+  assert.equal(response.status,200);
+  const requests=calls.filter(c=>c.url.pathname.includes('search_pdf') || c.url.hostname.includes('googleapis'));
+  assert.ok(requests.length>=2);
+  for(const request of requests) assert.doesNotMatch(request.body || '',/Bubble/i);
+  assert.equal((await response.json()).source_pages[0].page,7);
+});
+
+for(const status of [401,429,503]) test('numbered fallback after '+status,async()=>{
+  const calls=installRequestStubs('unused','STOP',{geminiStatus:503,groqResponses:[
+    {status,body:{error:{message:'failed'}}},
+    {body:{choices:[{finish_reason:'stop',message:{content:JSON.stringify({supported:true,answer:'Relevant source excerpt for page three.'})}}]}}
+  ]});
+  const old=process.env.GROQ_API_KEY5;
+  process.env.GROQ_API_KEY5='fake-fallback';
+  try {
+    const response=await callAnswerEndpoint();
+    assert.equal(response.status,200);
+    assert.doesNotMatch(await response.text(),/fake-fallback/);
+    assert.equal(calls.filter(c=>c.url.hostname==='api.groq.com').length,2);
+  } finally {
+    if(old===undefined) delete process.env.GROQ_API_KEY5;
+    else process.env.GROQ_API_KEY5=old;
+  }
+});
+
+test('shared generation requires login and authorization before any provider call',async()=>{
+  const calls=installRequestStubs('');
+  const shared={shareToken:'b'.repeat(64),shareVersion:2,editIndex:null,question:'What does the source explain?',marks:5};
+  const invoke=(auth:boolean)=>POST(new Request('https://example.test/api/pdf-learning/answer',{
+    method:'POST',headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer fixture'}:{})},body:JSON.stringify(shared)
+  }));
+  assert.equal((await invoke(false)).status,401);
+  const stub=globalThis.fetch;
+  let denial='Denied';
+  globalThis.fetch=(input,init)=>String(input).endsWith('/begin_pdf_edit')
+    ?Promise.resolve(Response.json({message:denial},{status:400})):stub(input,init);
+  for(const [reason,status] of Object.entries({Denied:403,Quota:429,Conflict:409,'Document unavailable':403})){
+    denial=reason;
+    assert.equal((await invoke(true)).status,status);
+  }
+  assert.ok(calls.every(c=>c.url.pathname==='/auth/v1/user'));
+});
+
+test('a shared edit uses only the reserved document and returns no private source text',async()=>{
+  const calls=installRequestStubs(JSON.stringify({supported:true,answer:'Gemini answer.'}));
+  const stub=globalThis.fetch;
+  const job={id:crypto.randomUUID(),document:'22222222-2222-4222-8222-222222222222',subject:'33333333-3333-4333-8333-333333333333',messages:[{question:'Earlier',answer:'Earlier answer.'}]};
+  let committed=false;
+  globalThis.fetch=async(input,init)=>{
+    const path=new URL(String(input)).pathname;
+    if(path.endsWith('/begin_pdf_edit')){
+      assert.equal(JSON.parse(String(init?.body)).p_index,0);
+      return Response.json(job);
+    }
+    if(path.endsWith('/finish_pdf_edit')){
+      assert.equal(JSON.parse(String(init?.body)).p_job,job.id);
+      committed=true;return new Response(null,{status:204});
+    }
+    if(path.endsWith('/pdf_question_history') && init?.method==='GET')return Response.json({id:job.id,conversation_id:job.id});
+    return stub(input,init);
+  };
+  const res=await POST(new Request('https://example.test/api/pdf-learning/answer',{
+    method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer fixture'},
+    body:JSON.stringify({shareToken:'a'.repeat(64),shareVersion:1,editIndex:0,marks:5,question:'What does the source explain?',documentId:'wrong',subjectId:'wrong'})
+  }));
+  assert.deepEqual(await res.json(),{updated:true});
+  assert.equal(committed,true);
+  assert.equal(calls.find(c=>c.url.pathname.endsWith('/pdf_documents'))?.url.searchParams.get('id'),'eq.'+job.document);
+});
+
+test('browser question service -> authenticated API -> v2 -> fifth hosted slot, without conversation columns',async()=>{
+  const calls=installRequestStubs('unexpected');
+  delete process.env.PDF_RAG_TEST_ADAPTER;
+  process.env.PDF_RAG_V2_ENABLED='false';
+  process.env.PDF_RAG_EDGE_ENABLED='true';
+  const {askPdfQuestion}=await import('../src/services/pdfLearning/questionService');
+  const {supabase}=await import('../src/lib/supabase');
+  const {generate}=await import('../supabase/functions/pdf-rag-v2/handler');
+  const prior=supabase.auth.getSession;
+  supabase.auth.getSession=(async()=>({data:{session:{access_token:'test-user-token'}},error:null})) as typeof prior;
+  const stub=globalThis.fetch;
+  const logs:unknown[]=[];
+  const attempts:string[]=[];
+  const env={SUPABASE_URL:'https://edge-fixture.invalid',SUPABASE_ANON_KEY:'anon',
+    GEMINI_API_KEY:'secret-first',GROQ_API_KEY:'secret-two',GROQ_API_KEY1:'secret-three',
+    GROQ_API_KEY_02:'secret-four',NVIDIA_API:'secret-five',GROQ_API_KEY999:'secret-four'};
+  const input={question:'What does the source explain?',marks:5,documentId:'22222222-2222-4222-8222-222222222222',subjectId:'33333333-3333-4333-8333-333333333333'};
+  console.info=console.warn=console.error=(...args)=>logs.push(args);
+  let edgeCalls=0;
+  globalThis.fetch=async(url,init)=>{
+    if(String(url)==='/api/pdf-learning/answer')return POST(new Request('https://study.example'+url,init));
+    const target=new URL(String(url));
+    if(target.pathname==='/functions/v1/pdf-rag-v2'){
+      edgeCalls++;
+      const req=new Request(url,init);
+      assert.equal(req.headers.get('authorization'),'Bearer test-user-token');
+      return generate(req,env);
+    }
+    if(target.hostname==='edge-fixture.invalid'){
+      if(target.pathname.endsWith('/user'))return Response.json({id:crypto.randomUUID()});
+      if(target.pathname.endsWith('/pdf_question_history')){
+        assert.doesNotMatch(target.search,/conversation_id|revision_of|parent_id/);
+        return Response.json([{...input,document_id:input.documentId,created_at:new Date().toISOString()}]);
+      }
+      return Response.json([3,4].map(page_number=>({page_number,chunk_index:0,content:'Relevant source excerpt for page three.'})));
+    }
+    if(target.hostname==='test-project.supabase.co')return stub(url,init);
+    attempts.push(target.hostname);
+    if(attempts.length===1)return new Response(null,{status:503});
+    if(attempts.length===2)return new Response(null,{status:401});
+    if(attempts.length===3)return new Response(null,{status:429});
+    if(attempts.length===4)return Response.json({choices:[{finish_reason:'stop',message:{content:'malformed'}}]});
+    const content=normalizeLegacyAnswer(JSON.stringify({supported:true,answer:'Relevant source excerpt for page three.'}));
+    return Response.json({choices:[{finish_reason:'stop',message:{content}}]});
+  };
+  try{
+    const response=await askPdfQuestion(input);
+    assert.equal(edgeCalls,1);
+    assert.deepEqual(attempts,['generativelanguage.googleapis.com','api.groq.com','api.groq.com','api.groq.com','integrate.api.nvidia.com']);
+    assert.match(response.answer||'',/Relevant source excerpt/);
+    assert.match(JSON.stringify(logs),/"configured":5,"eligible":5/);
+    assert.doesNotMatch(JSON.stringify([logs,response]),/secret-|test-user-token/);
+    assert.equal(calls.filter(c=>c.method==='PATCH').length,1);
+  }finally{supabase.auth.getSession=prior}
+});
+
+test('missing Edge deployment reports failure without dispatch to legacy providers',async()=>{
+  installRequestStubs('unused','STOP',{geminiStatus:500,groqStatus:503});
+  delete process.env.PDF_RAG_TEST_ADAPTER;
+  process.env.NVIDIA_API='fixture-nvidia-local';
+  const stub=globalThis.fetch;
+  const seen:string[]=[];
+  globalThis.fetch=async(input,init)=>{
+    const target=new URL(String(input));
+    if(target.pathname.endsWith('/pdf-rag-v2')){
+      seen.push('edge');return new Response(null,{status:404});
+    }
+    if(target.hostname==='integrate.api.nvidia.com'){
+      seen.push('nvidia');
+      const content=normalizeLegacyAnswer(JSON.stringify({supported:true,answer:'Relevant source excerpt for page three.'}));
+      return Response.json({choices:[{finish_reason:'stop',message:{content}}]});
+    }
+    return stub(input,init);
+  };
+  const response=await callAnswerEndpoint();
+  assert.equal(response.status,503);
+  assert.match((await response.json()).error,/verified PDF answer is temporarily unavailable/);
+  assert.deepEqual(seen,['edge']);
+});
+
+test('grounded generation removes a redundant provider marks table and reallocates locally',()=>{
+  const parsed=parsePdfAnswer(normalizeLegacyAnswer(JSON.stringify({supported:true,answer:'A queue preserves insertion order.\n\n**Marks Distribution**\n| Topic | Marks |\n|---|---|\n| Queue | 99 |'})),5,false,[],{},false,{question:'Explain a queue.',evidence:'A queue preserves insertion order.'});
+  assert.equal(parsed.answer,'A queue preserves insertion order.');
+  assert.equal(parsed.marks_allocation.reduce((sum,item)=>sum+item.marks,0),5);
+});
+
+test('an independently rendered figure survives a text-only v2 answer and history persistence',async()=>{
+  const calls=installRequestStubs('unused');
+  delete process.env.PDF_RAG_TEST_ADAPTER;
+  const stub=globalThis.fetch;
+  let resolved=false;
+  globalThis.fetch=async(input,init)=>{
+    if(String(input).endsWith('/functions/v1/pdf-rag-v2')){
+      resolved=JSON.parse(String(init?.body)).localFigure;
+      return Response.json({provider:'NVIDIA',textOnly:true,text:normalizeLegacyAnswer(JSON.stringify({supported:true,answer:'The system consists of two connected blocks.'}))});
+    }
+    return stub(input,init);
+  };
+  const result=await callAnswerEndpoint(5,'Show Figure 1.1 system architecture');
+  const payload=await result.json();
+  assert.equal(result.status,200);
+  assert.equal(resolved,true);
+  const diagram=payload.source_pages.find((s:{page:number})=>s.page===2).diagram;
+  assert.equal(diagram.figure,'1.1');
+  assert.equal(diagram.method,'page-components');
+  const [l,t,r,b]=diagram.box.split(',').map(Number);
+  assert.ok(l<=116&&t<=75&&r>=850&&b>=550);
+  const saved=calls.find(c=>c.method==='PATCH'&&c.url.pathname.endsWith('pdf_question_history'));
+  assert.deepEqual(JSON.parse(saved!.body!).source_pages,payload.source_pages);
+  assert.match(payload.answer,/Figure 1.1 on page 2/);
 });

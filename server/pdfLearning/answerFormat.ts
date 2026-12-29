@@ -12,6 +12,8 @@ export interface PdfAnswerPayload {
   diagram_available: boolean;
   diagram_page: number;
   figure_number: string;
+  diagram_box?: string;
+  additional_diagrams?: Array<{page:number;box:string}>;
 }
 
 export class InvalidPdfAnswerError extends Error {
@@ -84,12 +86,11 @@ function findIncompleteListItemFailure(
     const item = trimmedLine.match(/^(?:[-*+]|\d+[.)])\s+(.+)$/);
     if (!item) continue;
     const content = item[1].trim().replace(/(?:\*\*|__|~~|`)+\s*$/, '');
-  if ((String('').match(/\*\*/g) || []).length % 2 !== 0) return 'unclosed_bold_markers' as unknown as IncompleteListItemFailure;
     const endsWithSentencePunctuation = /[.!?]$/.test(content);
     const contentWithoutPunctuation = content.replace(/[.!?;:]+["')\]]*\s*$/, '').trimEnd();
     if (!content) return { lineIndex, validationRule: 'empty_list_item_content' };
     if (/(?:\.{3,}|…+)\s*$/.test(content)) return { lineIndex, validationRule: 'ellipsis_in_list_item' };
-    if (danglingEnding.test(contentWithoutPunctuation)) return { lineIndex, validationRule: 'dangling_list_item_ending' };
+    if (!/\b[A-Z]$/.test(contentWithoutPunctuation) && danglingEnding.test(contentWithoutPunctuation)) return { lineIndex, validationRule: 'dangling_list_item_ending' };
     if (!endsWithSentencePunctuation && unfinishedListNounPhrase.test(contentWithoutPunctuation) && !hasIndentedContinuation(lines, lineIndex)) {
       return { lineIndex, validationRule: 'unfinished_list_item_noun_phrase' };
     }
@@ -156,32 +157,50 @@ export function diagnoseIncompletePdfListItem(answer: string): PdfListItemValida
 export function hasIncompletePdfAnswerMarkdown(answer: string): string | null {
   const text = answer.trim();
   if (!text) return 'empty_answer';
-  if ((String(answer).match(/\*\*/g) || []).length % 2 !== 0) return 'unclosed_bold_markers';
-  if ((text.match(/`/g) || []).length % 2 !== 0) return 'unclosed_code_markers';
-  const lastLine = text.split(/\r?\n/).at(-1)?.trim() || '';
+  // Ignore Markdown-looking characters inside complete fenced code blocks.
+  const prose: string[] = [];
+  let fence: string | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    const marker = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) { fence = null; prose.push('CODE_BLOCK_COMPLETE.'); }
+      continue;
+    }
+    if (marker) { fence = marker[1]; continue; }
+    prose.push(line);
+  }
+  if (fence) return 'unclosed_code_markers';
+  const outside = prose.join('\n').trim();
+  if (/^(?:[-*+]|\d+[.)])\s+\*\*$/m.test(outside)) return 'incomplete_list_item';
+  if ((outside.match(/\*\*/g) || []).length % 2 !== 0) return 'unclosed_bold_markers';
+  if ((outside.match(/`/g) || []).length % 2 !== 0) return 'unclosed_code_markers';
+  const lastLine = outside.split(/\r?\n/).at(-1)?.trim() || '';
   if (/^(?:[-*+]|\d+[.)]|#{1,6}|\||\|[-|:\s]+\|)\s*$/.test(lastLine)) return 'incomplete_list_or_heading';
   if (/^#{1,6}\s+\S.{0,80}$/.test(lastLine)) return 'unfinished_final_heading';
-  const lines = text.split(/\r?\n/);
-  if (lines.some((line) => /^\s*\|/.test(line) && !/\|\s*$/.test(line))) return 'malformed_table_row';
-  const tableLines = lines.filter((line) => /^\s*\|.*\|\s*$/.test(line));
-  if (tableLines.length) {
-    const separatorIndex = tableLines.findIndex((line) => /^\s*\|?\s*:?-{3,}/.test(line));
-    if (separatorIndex < 1 || tableLines.length < separatorIndex + 2) return 'incomplete_table';
-    const header = tableLines[separatorIndex - 1];
-    const columns = header ? header.split('|').filter((cell) => cell.trim()).length : 0;
-    if (columns < 2) return 'malformed_comparison_table';
-    for (const line of tableLines.slice(separatorIndex)) {
-      if (line.split('|').filter((cell) => cell.trim()).length !== columns) return 'malformed_comparison_table';
-    }
+  if (diagnoseIncompletePdfListItem(outside)) return 'incomplete_list_item';
+  if (/\.{3}$|…$/.test(lastLine)) return 'truncated_ending';
+  const lines = outside.split(/\r?\n/);
+  const tableLines = lines.filter(line => /^\s*\|/.test(line));
+  const cells = (line: string) => line.trim().slice(1, -1).split(/(?<!\\)\|/);
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*\|/.test(lines[i])) continue;
+    const rows: string[] = [];
+    while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
+    i--;
+    if (rows.some(row => !/\|\s*$/.test(row))) return 'malformed_table_row';
+    const columns = cells(rows[0]).length;
+    if (rows.length < 3 || columns < 2 || !cells(rows[1]).every(cell => /^\s*:?-{3,}:?\s*$/.test(cell))) return 'incomplete_table';
+    if (rows.some(row => cells(row).length !== columns)) return 'malformed_comparison_table';
   }
   const finalContent = lastLine.replace(/^(?:\d+[.)]\s+|[-*+]\s+)/, '').replace(/(?:\*\*|__|~~|`)+\s*$/, '').trimEnd();
   const danglingEnding = /\b(?:and|or|which|where|with|as|of|the|a|an|to|because|from|by|in|for|on|into|through|after|before|when|while|is|are|was|were|be|been|being|has|have|had|can|could|will|would|should|must|may|might)\s*$/i;
   const isListItem = /^(?:\d+[.)]\s+|[-*+]\s+)\S/.test(lastLine);
-  if (danglingEnding.test(finalContent)) return isListItem ? 'incomplete_list_item' : 'truncated_ending';
+  const ending = finalContent.replace(/[.!?]+$/, '');
+  if (!/\b[A-Z]$/.test(ending) && !/\b(?:used for|it can)[.!?]$/i.test(finalContent) && danglingEnding.test(ending)) return isListItem ? 'incomplete_list_item' : 'truncated_ending';
   const endsWithBalancedMarkdown = /(?:\*\*|__|~~|`)$/.test(text);
   const endsWithCompleteTableRow = tableLines.length > 0 && tableLines[tableLines.length - 1] === lastLine;
-  const endsWithTerminalPunctuation = /[.!?"')\]}|]$/.test(text) || endsWithBalancedMarkdown || endsWithCompleteTableRow;
-  if (!endsWithTerminalPunctuation) return 'truncated_ending';
+  const endsWithTerminalPunctuation = /[.!?"')\]}|]$/.test(outside) || endsWithBalancedMarkdown || endsWithCompleteTableRow;
+  if (!endsWithTerminalPunctuation && (/\b(?:supports?|contains?|includes?|uses?|describes?|represents?|provides?|requires?|such as|following)$/i.test(ending) || /[:,;]$/.test(ending) || (!isListItem && ending.split(/\s+/).length<4))) return 'truncated_ending';
   return null;
 }
 
@@ -321,6 +340,32 @@ function modelConceptHasExplanation(answer: string, label: string): boolean {
   return false;
 }
 
+/** Check explicit requests against corresponding statements, even at low marks. */
+function validateRequestedDetails(answer:string, question:string, evidence:string) {
+  const sourceWords = new Set(normalizeAnswerText(evidence.replace(/PDF page \d+/gi,'')).split(/\s+/));
+  const terms = (text:string)=>new Set(normalizeAnswerText(text).split(/\s+/).filter(word=>
+    word.length>2 && !/^(?:the|and|for|this|that|with|from|what|how|are|was|why|where|explain|give|describe|show|pdf|answer|question|source|page|marks|text|about|using|which|list|write|can|does|their|into|there|have|its)$/.test(word)));
+  const anchors=[...terms(question)].filter(term=>sourceWords.has(term));
+  if(anchors.length>=2 && ![...terms(answer)].some(term=>sourceWords.has(term))) throw new InvalidPdfAnswerError('missing_evidence_overlap');
+  if (/\balgorithm\b/i.test(question) && !/\b(code|program|implement|implementation|pseudocode)\b/i.test(question)
+      && /\x60{3}(?:python|java|cpp|c\b|javascript|js\b)/i.test(answer)
+      && !/\b(?:main\s*\(|def \w+\(|function \w+\()/.test(evidence)) throw new InvalidPdfAnswerError('unrequested_program');
+  const math = (text:string) => text.toLowerCase()
+    .replace(/\\(?:mathcal|mathrm|text|left|right|big|bigl|bigr)/g,'')
+    .replace(/[\s\x60$*{}\\]/g,'').replace(/\u00b2/g,'^2').replace(/\u00b3/g,'^3');
+  for (const aspect of ['time','space']) {
+    if (!new RegExp('\\b'+aspect+'\\b','i').test(question)) continue;
+    const statements=evidence.split(/[\n.;]/).filter(s=>new RegExp('\\b'+aspect+'\\b','i').test(s));
+    const formulas=statements.flatMap(s=>math(s).match(/o\([a-z0-9^+/-]+\)/g)||[]);
+    if(formulas.length && !formulas.some(f=>math(answer).includes(f))) throw new InvalidPdfAnswerError('missing_'+aspect+'_formula');
+  }
+  if (/\b(?:write|give|provide|implement|show)\b.*\b(?:program|source code)\b/i.test(question)
+      && /\b(?:main\s*\(|def \w+\(|function \w+\()/.test(evidence)
+      && !/^\s*(?:\x60{3}|~{3})/m.test(answer)) throw new InvalidPdfAnswerError('missing_program');
+  if (/\balgorithm\b/i.test(question) && /\n\s*3[.)]\s/.test(evidence)
+      && !/(?:\s(?:[-*+]|2[.)])\s|\x60{3}|step\s+2|second(?:ly)?[, :])/i.test(answer)) throw new InvalidPdfAnswerError('missing_algorithm_steps');
+}
+
 function validateEvidenceModelCoverage(answer: string, question: string, evidence: string, marks: number): void {
   const concepts = extractPdfModelConcepts(question, evidence, marks);
   const conceptMatches = concepts.map((concept) => ({
@@ -328,7 +373,7 @@ function validateEvidenceModelCoverage(answer: string, question: string, evidenc
     matchedBy: modelConceptMatchRule(answer, concept),
   }));
   const mentionedConcepts = concepts.filter((_, index) => conceptMatches[index].matchedBy !== null);
-  if (process.env.NODE_ENV === 'development' && concepts.length > 0) {
+  if (!('Deno' in globalThis) && typeof process !== 'undefined' && process.env.NODE_ENV === 'development' && concepts.length > 0) {
     console.info('[pdf-learning] PDF concept coverage diagnostic', {
       coverageMode: marks <= 2 ? 'at_least_one' : 'all',
       concepts: conceptMatches.map(({ conceptId, matchedBy }) => ({
@@ -390,30 +435,34 @@ function validateCoveragePoints(value: unknown, answer: string, supported: boole
 }
 
 function deriveAnswerComponents(answer: string): string[] {
-  const lines = answer.split(/\r?\n/);
+  const lines = answer.replace(/(?:\x60{3}|~~~)[\s\S]*?(?:\x60{3}|~~~)/g,'').split(/\r?\n/);
   const unique = (values: string[]) => Array.from(new Map(values
     .map((value) => value.trim().replace(/[*_`~]/g, '').replace(/:$/, ''))
     .filter((value) => normalizeAnswerText(value))
     .map((value) => [normalizeAnswerText(value), value])).values());
-  const headings = lines.flatMap((line) => {
-    const match = line.trim().match(/^#{1,6}\s+(.+)$/);
-    return match ? [match[1]] : [];
+  const headings = lines.flatMap((line,i) => {
+    const match = line.trim().match(/^(?:#{1,6}\s+(.+)|(?:[-*+]\s+)?\*\*([^*]+)\*\*.*|([\p{L}][\p{L} \-]{1,45}):\s+.+)$/u);
+    if(!match || (match[1] && /^#/.test(lines.slice(i+1).find(l=>l.trim()) || '#'))) return [];
+    return [match[1] || match[2] || match[3]];
   });
-  if (headings.length) return unique(headings);
+  if (unique(headings).length>1) return unique(headings);
 
   const listItems = lines.flatMap((line) => {
     const match = line.trim().match(/^(?:[-*+]|\d+[.)])\s+(.+)$/);
     if (!match) return [];
     const item = match[1].trim();
     const label = item.split(/\s+(?:[-–—:]|because)\s+|[.!?]/, 1)[0].trim();
-    return [label.split(/\s+/).slice(0, 5).join(' ')];
+    return [label];
   });
   if (listItems.length) return unique(listItems);
 
   const tableRows = lines.filter((line) => /^\s*\|.*\|\s*$/.test(line) && !/^\s*\|?\s*:?-{3,}/.test(line))
     .map((line) => line.split('|').slice(1, -1).map((cell) => cell.trim()));
   if (tableRows.length > 1) return unique(tableRows.slice(1).map((row) => row[0] || ''));
-  return ['Answer'];
+  const parts=lines.filter(line=>!/^#/.test(line.trim())).flatMap(line=>line.split(/(?<=[.!?])\s+(?=[A-Z])|;\s+|\s+(?=\d+[.)]\s+[A-Z])/)).map(s=>s.replace(/^\d+[.)]\s+/,'').trim()).filter(s=>s.length>4);
+  const labels=unique(parts.map(s=>s.split(/:\s+/,1)[0].replace(/[.!?]$/,''))).slice(0,12);
+  if(labels.length>1) return labels;
+  return unique(headings).length ? unique(headings) : labels.length ? labels : ['Answer'];
 }
 
 function validateLegacyMarksAllocation(value: unknown, answer: string, marks: number, supported: boolean): void {
@@ -438,7 +487,7 @@ function validateLegacyMarksAllocation(value: unknown, answer: string, marks: nu
   if (supported && value.length && total !== marks) throw new InvalidPdfAnswerError('marks_allocation_total_mismatch');
 }
 
-function deriveMarksAllocation(answer: string, coveragePoints: string[], marks: number): MarksAllocationItem[] {
+function deriveMarksAllocation(answer: string, coveragePoints: string[], marks: number, question='', evidence=''): MarksAllocationItem[] {
   if (!coveragePoints.length) return [];
   const normalizedAnswer = normalizeAnswerText(answer);
   const pointPositions = coveragePoints.map((point) => point === 'Answer' ? 0 : normalizedAnswer.indexOf(normalizeAnswerText(point)));
@@ -456,7 +505,11 @@ function deriveMarksAllocation(answer: string, coveragePoints: string[], marks: 
     const start = pointPositions[startIndex];
     const nextPointIndex = Math.floor((index + 1) * coveragePoints.length / groupCount);
     const end = nextPointIndex < pointPositions.length ? pointPositions[nextPointIndex] : normalizedAnswer.length;
-    return Math.max(1, normalizedAnswer.slice(start, end).split(/\s+/).filter(Boolean).length);
+    const size=Math.max(1, normalizedAnswer.slice(start,end).split(/\s+/).filter(Boolean).length);
+    const words=normalizeAnswerText(group.join(' ')).split(' ').filter(w=>w.length>3);
+    const requested=words.some(w=>normalizeAnswerText(question).split(' ').includes(w));
+    const grounded=words.some(w=>normalizeAnswerText(evidence).includes(w));
+    return Math.sqrt(size)*(requested?1.4:1)*(grounded?1.15:1);
   });
   const remaining = marks - groups.length;
   const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
@@ -532,19 +585,53 @@ export function parsePdfAnswer(
   if (decoded === undefined) throw new InvalidPdfAnswerError('malformed_json');
   if (typeof decoded !== 'object' || decoded === null || Array.isArray(decoded)) throw new InvalidPdfAnswerError('wrong_root_type');
   const value = decoded as Record<string, unknown>;
-  const allowedFields = new Set(['supported', 'answer', 'coverage_points', 'marks_allocation', 'diagram_requested', 'diagram_available', 'diagram_page', 'figure_number']);
+  // A text-only adapter can correctly recognize a student diagram request even
+  // though the separate PDF renderer owns it. Do not accept any visual claims.
+  if(!diagramRequested && evidenceContext && isDiagramRelatedQuestion(evidenceContext.question)
+    && value.diagram_requested===true && value.diagram_available===false && value.diagram_page===0
+    && !value.figure_number && !value.diagram_box && !value.additional_diagrams)value.diagram_requested=false;
+  // Some JSON adapters fill an absent figure with a placeholder even when
+  // explicitly reporting no diagram. Never strip a real figure identifier.
+  if(evidenceContext && !diagramRequested && value.diagram_requested===false &&
+      value.diagram_available===false && value.diagram_page===0 &&
+      typeof value.figure_number==='string' && /^(?:0|none|n\/a|null|not applicable)$/i.test(value.figure_number.trim())){
+    value.figure_number='';
+  }
+  // A text-only response cannot authorize a diagram. Fill omitted neutral
+  // metadata only when the provider makes no visual claims.
+  if(evidenceContext && !diagramRequested && !value.diagram_requested && !value.diagram_available &&
+      !value.diagram_page && !value.figure_number && !value.diagram_box && !value.additional_diagrams){
+    for(const [field,fallback] of Object.entries({diagram_requested:false,diagram_available:false,diagram_page:0,figure_number:''})){
+      if(!Object.hasOwn(value,field))value[field]=fallback;
+    }
+  }
+  const allowedFields = new Set(['supported', 'answer', 'coverage_points', 'marks_allocation', 'diagram_requested', 'diagram_available', 'diagram_page', 'figure_number', 'diagram_box','additional_diagrams']);
   const requiredFields = ['supported', 'answer', 'diagram_requested', 'diagram_available', 'diagram_page', 'figure_number'];
-  if (Object.keys(value).some((key) => !allowedFields.has(key)) || Object.keys(value).length > 8) {
+  if (Object.keys(value).some((key) => !allowedFields.has(key)) || Object.keys(value).length > allowedFields.size) {
     throw new InvalidPdfAnswerError('unexpected_fields');
   }
   const missingFields = requiredFields.filter((field) => !Object.hasOwn(value, field));
   if (missingFields.length) throw new InvalidPdfAnswerError(`missing_required_fields:${missingFields.join(',')}`);
   if (typeof value.supported !== 'boolean' || typeof value.answer !== 'string' || !value.answer.trim()) throw new InvalidPdfAnswerError('invalid_answer_fields');
+  // Repair escaped newlines only in unambiguously double-encoded Markdown.
+  if(!value.answer.includes('\n') && /\\n(?:\\n|#{1,6} |[-*] |\d+\. |\|)/.test(value.answer) && !value.answer.includes('\x60\x60\x60'))
+    return parsePdfAnswer(JSON.stringify({...value,answer:value.answer.replace(/\\r?\\n|\\n/g,'\n')}),marks,diagramRequested,candidatePages,figureNumbersByPage,allowMissingMarksDistribution,evidenceContext);
+  // Only remove a trailing, recognisable allocation table on grounded calls.
+  // Preserve narrative content, then validate completeness and rebuild marks.
+  if(evidenceContext && typeof value.answer==='string'){
+    const cleaned=value.answer.replace(/\n+\*\*Marks Distribution\*\*[ \t]*\n+(?:\|[^\n]*\|[ \t]*\n?){3,}\s*$/i,'').trim();
+    if(cleaned!==value.answer && cleaned)return parsePdfAnswer(JSON.stringify({...value,answer:cleaned}),marks,diagramRequested,candidatePages,figureNumbersByPage,allowMissingMarksDistribution,evidenceContext);
+  }
   if (/\*\*Marks Distribution\*\*/i.test(value.answer)) throw new InvalidPdfAnswerError('provider_marks_distribution_not_allowed');
   const markdownIssue = hasIncompletePdfAnswerMarkdown(value.answer);
   if (markdownIssue) throw new InvalidPdfAnswerError(`incomplete_markdown_${markdownIssue}`);
   if (value.supported && evidenceContext) {
+    validateRequestedDetails(value.answer,evidenceContext.question,evidenceContext.evidence);
     validateEvidenceModelCoverage(value.answer, evidenceContext.question, evidenceContext.evidence, marks);
+  }
+  if(evidenceContext) {
+    // Generation never relies on model-assigned marks. Validate the server allocation below.
+    delete value.marks_allocation;
   }
   validateLegacyMarksAllocation(value.marks_allocation, value.answer, marks, value.supported);
   const legacyCoveragePoints = Array.isArray(value.marks_allocation)
@@ -553,9 +640,14 @@ export function parsePdfAnswer(
     : undefined;
   validateCoveragePoints(value.coverage_points ?? legacyCoveragePoints, value.answer, value.supported);
   const coveragePoints = value.supported ? deriveAnswerComponents(value.answer) : [];
-  const allocation = value.supported && !allowMissingMarksDistribution
-    ? deriveMarksAllocation(value.answer, coveragePoints, marks)
+  const includeDiagram=value.supported && value.diagram_available===true && diagramRequested;
+  const basis=includeDiagram ? value.answer+'\nOriginal PDF diagram' : value.answer;
+  if(includeDiagram) coveragePoints.push('Original PDF diagram');
+  const allocation = value.supported && (!allowMissingMarksDistribution || evidenceContext)
+    ? deriveMarksAllocation(basis,coveragePoints,marks,evidenceContext?.question,evidenceContext?.evidence)
     : [];
+  if(allocation.length && (allocation.some(a=>!a.point.trim() || !Number.isSafeInteger(a.marks) || a.marks<1) || allocation.reduce((sum,a)=>sum+a.marks,0)!==marks))
+    throw new InvalidPdfAnswerError('invalid_server_marks');
   if (typeof value.diagram_requested !== 'boolean' || typeof value.diagram_available !== 'boolean' || !Number.isSafeInteger(value.diagram_page) || Number(value.diagram_page) < 0) throw new InvalidPdfAnswerError('invalid_diagram_fields');
   if (typeof value.figure_number !== 'string') throw new InvalidPdfAnswerError('invalid_figure_number');
   if (value.diagram_requested !== diagramRequested) throw new InvalidPdfAnswerError('diagram_request_mismatch');
@@ -568,7 +660,18 @@ export function parsePdfAnswer(
     if (Number(value.diagram_page) !== 0) throw new InvalidPdfAnswerError('unexpected_diagram_page');
     if (figureNumber) throw new InvalidPdfAnswerError('unexpected_figure_number');
   }
+  const extras: Array<{page:number;box:string}> = [];
+  if(value.additional_diagrams !== undefined) {
+    if(!Array.isArray(value.additional_diagrams)) throw new InvalidPdfAnswerError('invalid_diagrams');
+    for(const entry of value.additional_diagrams) {
+      const box = validateDiagramBox(entry?.box);
+      if(!value.diagram_available || !candidatePages.includes(entry?.page) || !box)
+        throw new InvalidPdfAnswerError('unverified_diagram_page');
+      if(entry.page!==value.diagram_page && !extras.some(d=>d.page===entry.page)) extras.push({page:entry.page,box});
+    }
+  }
   return {
+    ...(extras.length ? {additional_diagrams:extras}:{}),
     supported: value.supported,
     answer: value.answer.trim(),
     coverage_points: coveragePoints,
@@ -577,6 +680,7 @@ export function parsePdfAnswer(
     diagram_available: value.diagram_available,
     diagram_page: Number(value.diagram_page),
     figure_number: figureNumber,
+    diagram_box: value.diagram_available ? validateDiagramBox(value.diagram_box) : undefined,
   };
 }
 
@@ -586,7 +690,7 @@ export function formatPdfAnswer(payload: PdfAnswerPayload, marks: number): strin
   }
   const sections = [payload.answer.trim()];
   if (payload.diagram_requested) {
-    if (!payload.diagram_available) sections.push('Diagram is not available in the pdf you provided');
+    if (!payload.diagram_available) sections.push('No relevant diagram could be verified in the inspected PDF pages.');
     else if (payload.figure_number) sections.push(`**Refer to Figure ${payload.figure_number} on page ${payload.diagram_page} of the uploaded PDF.**`);
     else sections.push(`**Refer to the diagram on page ${payload.diagram_page} of the uploaded PDF.**`);
   }
@@ -642,5 +746,13 @@ export function extractFigureNumbers(text: string): string[] {
 }
 
 export function isDiagramRelatedQuestion(question: string): boolean {
-  return /\b(diagram|draw|illustrat(?:e|ion)|flow\s?chart|block\s?diagram|architecture|schematic|graph|chart|figure|visual|show\s+(?:the\s+)?structure|structure\s+of)\b/i.test(question);
+  if(/\b(?:without|no|omit|skip)\s+(?:a\s+|the\s+|any\s+)?(?:diagram|drawing|illustration|figure|graph|image)s?\b|\btext[- ]only\b/i.test(question))return false;
+  return /\b(diagrams?|draw|illustrat(?:e|ion)|flow\s?chart|schematic|charts?|figures?|fig\.?\s*\d+(?:[.-]\d+)*|visual|plot|sketch|show\s+(?:(?:the|its|this)\s+)?(?:structure|architecture|graph)|structure\s+of\s+(?:the\s+)?circuit|(?:with|using)\s+(?:a\s+|the\s+)?graph)\b/i.test(question);
+}
+
+/** Normalized image coordinates: left, top, right, bottom (0–1000). */
+export function validateDiagramBox(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !/^\d{1,4},\d{1,4},\d{1,4},\d{1,4}$/.test(value)) return undefined;
+  const [l,t,r,b] = value.split(',').map(Number);
+  return l >= 0 && t >= 0 && r <= 1000 && b <= 1000 && r-l >= 20 && b-t >= 20 ? value : undefined;
 }

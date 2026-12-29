@@ -149,14 +149,14 @@ export const PdfLearningPage: React.FC = () => {
   const processingIsStale = selectedDocument?.processing_status === 'processing'
     && Boolean(selectedDocument.processing_started_at)
     && Date.now() - new Date(selectedDocument.processing_started_at as string).getTime() > 15 * 60 * 1000;
-  const canProcess = selectedDocument && ['uploaded', 'failed'].includes(selectedDocument.processing_status) || processingIsStale;
+  const canProcess = selectedDocument && ['uploaded', 'failed','ready'].includes(selectedDocument.processing_status) || processingIsStale;
 
   const handleProcessDocument = async () => {
     if (!selectedDocument || processing || !canProcess) return;
     setProcessing(true);
     setPageError('');
     try {
-      await processPdfDocument(selectedDocument.id);
+      await processPdfDocument(selectedDocument.id, selectedDocument.processing_status==='ready');
       const refreshed = await listPdfDocuments(selectedSubject);
       setDocuments(refreshed);
     } catch (error) {
@@ -235,12 +235,12 @@ export const PdfLearningPage: React.FC = () => {
       <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-end gap-3">
           <label className="flex-1 space-y-1.5"><span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Select a PDF</span><select value={selectedDocumentId} onChange={(event) => setSelectedDocumentId(event.target.value)} disabled={!documents.length} className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-white disabled:opacity-60"><option value="">Choose a document</option>{documents.map((document) => <option key={document.id} value={document.id}>{document.filename} · {document.processing_status}</option>)}</select></label>
-          {canProcess && <Button onClick={() => void handleProcessDocument()} isLoading={processing} disabled={processing}>{selectedDocument?.processing_status === 'failed' || processingIsStale ? 'Retry text extraction' : 'Prepare for questions'}</Button>}
+          {canProcess && <Button onClick={() => void handleProcessDocument()} isLoading={processing} disabled={processing}>{selectedDocument?.processing_status === 'failed' || processingIsStale ? 'Retry text extraction' : selectedDocument?.processing_status==='ready' ? 'Refresh PDF index' : 'Prepare for questions'}</Button>}
         </div>
         {selectedDocument?.error_message && <div role="status" className={`rounded-xl p-3 text-xs ${selectedDocument.processing_status === 'ready' ? 'border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200' : 'border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-200'}`}>{selectedDocument.error_message}</div>}
       </section>
 
-      {selectedSubject && <PdfQuestionPanel key={selectedSubject} subjectId={selectedSubject} selectedDocument={selectedDocument} />}
+      {selectedSubject && <PdfQuestionPanel key={selectedSubject} subjectId={selectedSubject} selectedDocument={selectedDocument} onSelectDocument={setSelectedDocumentId} />}
 
       <Modal isOpen={subjectModalOpen} onClose={() => !creatingSubject && setSubjectModalOpen(false)} title="Create a subject" description="Use a course or subject name to organize your PDFs.">
         <form onSubmit={(event) => void handleCreateSubject(event)} className="space-y-4">

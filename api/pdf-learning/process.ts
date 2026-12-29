@@ -12,7 +12,7 @@ export async function POST(request: Request): Promise<Response> {
 
   try {
     ({ client, userId } = await userClient(request));
-    const body = await request.json().catch(() => null) as { documentId?: unknown } | null;
+    const body = await request.json().catch(() => null) as { documentId?: unknown; reindex?: boolean } | null;
     if (typeof body?.documentId !== 'string' || !/^[0-9a-f-]{36}$/i.test(body.documentId)) {
       throw new ApiError(400, 'Choose a valid PDF to process.');
     }
@@ -26,8 +26,10 @@ export async function POST(request: Request): Promise<Response> {
       .maybeSingle();
     if (readError) throw new ApiError(500, `Could not read the document status: ${readError.message}`);
     if (!before) throw new ApiError(404, 'This PDF is unavailable in your library.');
-    if (before.processing_status === 'ready') return json({ status: 'ready', documentId });
+    const refreshing = before.processing_status === 'ready' && body.reindex === true;
+    if (!refreshing && before.processing_status === 'ready') return json({ status: 'ready', documentId });
 
+    if (!refreshing) {
     const staleBefore = new Date(Date.now() - STALE_JOB_MS).toISOString();
     const { data: claimRows, error: claimError } = await client.rpc('claim_pdf_document_processing', {
       p_document_id: documentId,
@@ -37,6 +39,7 @@ export async function POST(request: Request): Promise<Response> {
     const claimedDocument = Array.isArray(claimRows) ? claimRows[0] : null;
     if (!claimedDocument) throw new ApiError(409, 'This PDF is already being processed. Refresh its status and retry if it remains stuck.');
     claimed = true;
+    }
 
     const { data: document, error: documentError } = await client
       .from('pdf_documents')
@@ -57,11 +60,23 @@ export async function POST(request: Request): Promise<Response> {
     if (bytes.length !== Number(document.file_size)) throw new ApiError(422, 'The stored PDF size does not match its document record.');
     const extracted = await extractPdfPages(bytes);
     const searchablePages = extracted.pages.filter((page) => page.text.length > 0);
-    if (searchablePages.length === 0) {
-      throw new ApiError(422, 'No selectable text was found. This may be a scanned PDF; OCR is not available yet.');
+    if (!searchablePages.length) {
+      if(refreshing)throw new ApiError(422,'No selectable text was found. The previous index was preserved.');
+      // No placeholder chunks: visual questions use the private page rendering path.
+      const warning='No selectable text. Diagram questions can inspect original pages. Text search requires an OCR copy.';
+      const {error}=await client.from('pdf_documents')
+        .update({processing_status:'ready',processing_started_at:null,error_message:warning})
+        .eq('id',documentId).eq('user_id',userId).eq('processing_status','processing');
+      if(error)throw new ApiError(500,'Could not prepare the PDF for visual questions.');
+      return json({status:'ready',documentId,pages:0,totalPages:extracted.totalPages,chunks:0,warning});
     }
 
     const chunks = chunkPages(searchablePages, documentId, userId);
+    if (refreshing) {
+      const {error} = await client.rpc('refresh_pdf_index',{p_document_id:documentId,p_chunks:chunks});
+      if(error) throw new ApiError(503,'Could not refresh the index. Check the refresh_pdf_index migration. The previous index is preserved.');
+      return json({status:'ready',documentId,pages:searchablePages.length,chunks:chunks.length});
+    }
     const { error: oldChunkError } = await client.from('pdf_document_chunks').delete().eq('document_id', documentId).eq('user_id', userId);
     if (oldChunkError) throw new ApiError(500, 'Could not prepare extracted text for a safe retry.');
     for (let offset = 0; offset < chunks.length; offset += 100) {

@@ -1,3 +1,4 @@
+import {providerSetting} from './server/pdfLearning/providers';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
@@ -9,7 +10,7 @@ export default defineConfig(({mode}) => {
   // Make server-only API variables available to the local middleware without
   // defining them in the browser bundle. Vercel supplies its variables directly.
   const localEnv = loadEnv(mode, process.cwd(), '');
-  for (const name of ['GEMINI_API_KEY', 'GROQ_API_KEY', 'GROQ_API_KEY1', 'NVIDIA_API_KEY', 'NVIDIA_MODEL', 'VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY', 'SUPABASE_URL', 'SUPABASE_ANON_KEY']) {
+  for (const name of ['NVIDIA_API','GROQ_JSON_MODE', ...Object.keys(localEnv).filter(providerSetting), 'VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY', 'SUPABASE_URL', 'SUPABASE_ANON_KEY']) {
     if (!process.env[name] && localEnv[name]) process.env[name] = localEnv[name];
   }
   return {

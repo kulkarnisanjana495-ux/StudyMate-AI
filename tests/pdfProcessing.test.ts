@@ -96,3 +96,32 @@ test('combines more than three visually relevant pages into a labeled, page-mapp
   assert.deepEqual(rendered[0].page_numbers, [1, 2, 3, 4]);
   assert.ok(rendered[0].image_data.length > 1000);
 });
+
+test('caption-only provider coordinates cannot cut the original vector diagram',async()=>{
+  const {verifiedCrop}=await import('../server/pdfLearning/pdfProcessing.ts');
+  const bounds=new Map<number,string>();
+  await renderPdfPages(makeDiagramFixturePdf(),[1,2,3,4],12,bounds);
+  const crop=verifiedCrop('173,23,288,52',bounds.get(2),true);
+  const [l,t,r,b]=crop!.split(',').map(Number);
+  assert.ok(l<=116 && t<=125 && r>=850 && b>=550);
+  assert.equal(verifiedCrop('173,23,288,52',bounds.get(2),false),null);
+});
+
+test('page-order program, formula and comparison evidence survives extraction and chunking',async()=>{
+  const pages=[
+    'Linear scan\n1. Start at index zero.\n2. Compare each value.\n3. Stop when found.',
+    'def square(n):\n    return n * n\nArea = length * width.',
+    '| Method | Cost |\n|---|---|\n| Scan | O(n) |\n| Lookup | O(1) |',
+    'Analysis\n'+Array.from({length:15},(_,i)=>'Observation '+i+' demonstrates how a single lookup avoids repeated work for this input.').join('\n')
+  ];
+  const extracted=await extractPdfPages(makeDiagramFixturePdf({withoutDiagrams:true,textPages:pages}));
+  const chunks=chunkPages(extracted.pages,'doc','owner');
+  assert.match(chunks[0].content,/1\. Start[\s\S]*3\. Stop/);
+  assert.match(chunks[1].content,/def square\(n\):\n\s*return n \* n/);
+  assert.match(chunks[1].content,/Area = length \* width/);
+  assert.match(chunks[2].content,/Lookup \| O\(1\)/);
+  const analysis=chunks.filter(c=>c.page_number===4);
+  assert.ok(analysis.length>1);
+  assert.match(analysis.at(-1)!.content,/Observation 14/);
+  assert.ok(analysis[0].content.includes(analysis[1].content.slice(0,80)));
+});

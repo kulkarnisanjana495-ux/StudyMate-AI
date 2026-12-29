@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   FileText,
-  HelpCircle,
   Bot,
   Award,
   BookOpenCheck,
@@ -41,18 +40,11 @@ export const DashboardPage: React.FC = () => {
 
   const modules: ModuleCard[] = [
     {
-      id: 'ai-tutor',
-      title: 'AI Tutor',
+      id: 'pdf-learning',
+      title: 'AI PDF Learning',
       description: 'Upload textbooks, lecture notes, and syllabus PDFs for interactive concept breakdown.',
       icon: FileText,
       tag: 'Academic Core',
-    },
-    {
-      id: 'question-gen',
-      title: 'AI Question Generator',
-      description: 'Generate university-standard 2, 5, and 10 mark exam questions with model answers.',
-      icon: HelpCircle,
-      tag: 'Exam Prep',
     },
     {
       id: 'ai-tutor',

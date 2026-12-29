@@ -6,8 +6,9 @@ export interface RankedPdfChunk {
   stage: number;
 }
 
-const MAX_CONTEXT_CHUNKS = 6;
-const MAX_CONTEXT_CHARACTERS = 5_600;
+function contextLimits(marks?: number) {
+  return marks === undefined ? [6, 5600, 2] : marks <= 2 ? [6, 6000, 3] : marks <= 5 ? [10, 10000, 4] : marks <= 10 ? [14, 15000, 5] : [20, 22000, 6];
+}
 
 type SelectionExclusionReason =
   | 'empty_content'
@@ -37,7 +38,8 @@ export interface AnswerChunkSelectionDiagnostics {
 }
 
 /** Select whole, high-ranked chunks while retaining page diversity and removing duplicates. */
-export function selectAnswerChunks(input: RankedPdfChunk[]): RankedPdfChunk[] {
+export function selectAnswerChunks(input: RankedPdfChunk[], marks?: number): RankedPdfChunk[] {
+  const [MAX_CONTEXT_CHUNKS, MAX_CONTEXT_CHARACTERS, pageLimit] = contextLimits(marks);
   const unique = new Map<string, RankedPdfChunk>();
   for (const chunk of input) {
     const normalized = chunk.content.toLocaleLowerCase().replace(/\s+/g, ' ').trim();
@@ -52,7 +54,7 @@ export function selectAnswerChunks(input: RankedPdfChunk[]): RankedPdfChunk[] {
   let characterCount = 0;
   for (const chunk of ranked) {
     if (selected.length >= MAX_CONTEXT_CHUNKS) break;
-    if ((pageCounts.get(chunk.page_number) || 0) >= 2) continue;
+    if ((pageCounts.get(chunk.page_number) || 0) >= pageLimit) continue;
     if (characterCount + chunk.content.length > MAX_CONTEXT_CHARACTERS) continue;
     selected.push(chunk);
     pageCounts.set(chunk.page_number, (pageCounts.get(chunk.page_number) || 0) + 1);
@@ -62,7 +64,8 @@ export function selectAnswerChunks(input: RankedPdfChunk[]): RankedPdfChunk[] {
 }
 
 /** Replays selection for development diagnostics without including source text. */
-export function diagnoseAnswerChunkSelection(input: RankedPdfChunk[]): AnswerChunkSelectionDiagnostics {
+export function diagnoseAnswerChunkSelection(input: RankedPdfChunk[], marks?: number): AnswerChunkSelectionDiagnostics {
+  const [MAX_CONTEXT_CHUNKS, MAX_CONTEXT_CHARACTERS, pageLimit] = contextLimits(marks);
   const candidates = input.map((chunk, candidateIndex) => ({
     chunk,
     candidateIndex,
@@ -100,7 +103,7 @@ export function diagnoseAnswerChunkSelection(input: RankedPdfChunk[]): AnswerChu
       for (const remaining of ranked.slice(index)) remaining.exclusionReason = 'six_chunk_limit';
       break;
     }
-    if ((pageCounts.get(candidate.chunk.page_number) || 0) >= 2) {
+    if ((pageCounts.get(candidate.chunk.page_number) || 0) >= pageLimit) {
       candidate.exclusionReason = 'two_chunks_per_page_limit';
       continue;
     }
