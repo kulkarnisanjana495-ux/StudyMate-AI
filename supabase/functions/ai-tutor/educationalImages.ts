@@ -154,6 +154,8 @@ export function createImageLookup(){
   const cooldown=new Map<string,number>();
   const pending=new Map<string,Promise<Result|null>>();
   const googleCalls:number[]=[];
+  let nextSlot=0;
+  const inUse=new Set<string>();
   // Only slot names and timestamps survive a request. Keys stay in Edge Function secrets.
   const unavailableUntil=new Map<string,number>();
   const discoveries=new Map<string,{expires:number;items:Candidate[];raw:number;eligible:number}>();
@@ -189,7 +191,13 @@ export function createImageLookup(){
       return {raw_results:rawCount,eligible_sources:eligibleCount,licensed_candidates:licensedCount,ranked_candidates:rankedCount};
     }
     const credentials=settings.credentials?await settings.credentials():new Map(imageSearchSlots.map(name=>[name,settings.readSecret?.(name)?.trim()||'']));
-    const configured=[...credentials.values()].some(Boolean);
+    const unique=new Set<string>();
+    const slots=[...credentials].filter(([slot,key])=>{
+      if(!/^SERPAPI_API_KEY(?:_[1-9][0-9]*)?$/.test(slot)||!key||unique.has(key))return false;
+      unique.add(key);
+      return true;
+    });
+    const configured=slots.length>0;
     trace?.('lookup',{cache_hit:false,serpapi_key_configured:configured});
     if(!configured)trace?.('search_not_called',{selected_provider:'SerpApi',http_request_made:false,fallback_reason:'missing_api_key'});
     let selected:Provider='Wikimedia Commons';
@@ -272,18 +280,22 @@ export function createImageLookup(){
     }
     async function googleSearch(query:string){
 
-      const attempted=new Set<string>();
+
       const end=Math.min(deadline,Date.now()+8500);
-      for(const [slot,secret] of credentials){
+      const offset=nextSlot%slots.length;
+      for(const [slot,secret] of [...slots.slice(offset),...slots.slice(0,offset)]){
         if(!/^SERPAPI_API_KEY(?:_[1-9][0-9]*)?$/.test(slot))continue;
         const start=Date.now();
         while(googleCalls.length && googleCalls[0]<=start-60000)googleCalls.shift();
         if(start>=end||googleCalls.length>=8||(cooldown.get('serpapi.com')||0)>start)break;
 
-        if(!secret||attempted.has(secret))continue;
-        attempted.add(secret);
-        if((unavailableUntil.get(slot)||0)>start)continue;
+        if(inUse.has(slot)||(unavailableUntil.get(slot)||0)>start)continue;
+        nextSlot=(slots.findIndex(([name])=>name===slot)+1)%slots.length;
         googleCalls.push(start);
+        const pauseSlot=async(reason:string,delay:number)=>{
+          unavailableUntil.set(slot,Date.now()+delay);
+          await settings.usage?.(slot,reason,delay);
+        };
         const params=new URLSearchParams({engine:'google_images',q:query,api_key:secret,hl:'en',safe:'active'});
         trace?.('google_request',{selected_provider:selected,search_query:query});
         let response:Response;
@@ -292,39 +304,41 @@ export function createImageLookup(){
           await Promise.all([settings.usage?.(slot,category),settings.usage?.('provider',category,delay)]);
           return null;
         };
-        try{response=await request(googleEndpoint+'?'+params,{},Math.min(6000,end-start))}
-        catch(e){return stop(e instanceof Error&&e.name==='TimeoutError'?'timeout':'network',30000)}
-        if(response.redirected)return stop('redirect',60000);
-        let data;
-        try{
-          const bytes=await read(response,1500000,true);
-          data=JSON.parse(new TextDecoder().decode(bytes));
-        }catch{
-          // Authentication and quota errors may be returned without a JSON body.
-          if(![401,403,429].includes(response.status))return stop('invalid_response',30000);
-        }
-        const message=typeof data?.error==='string'?data.error:'';
-        const delay=retryDelay(response.headers.get('retry-after'),start);
-        if(/service.wide|global limit|ip (?:address|limit)|suspend|banned|blocked|abuse|terms of service/i.test(message)){
-          return stop('restricted',Math.max(3600000,delay));
-        }
-        const reason=/quota|credits?|out of searches|no (?:more )?searches|exhaust/i.test(message)?'quota':
-          response.status===429||/rate.?limit|too many requests|throughput|hourly limit/i.test(message)?'rate_limit':
-          response.status===401||/invalid api key|api key is invalid|revoked api key/i.test(message)?'authentication':'';
-        if(!reason&&response.status===403)return stop('restricted',Math.max(3600000,delay));
-        if(reason){
-          // All configured slots share the provider budget unless independence is proven.
-          if(reason!=='authentication')return stop(reason,Math.max(delay,reason==='quota'?3600000:60000));
-          const pause=Math.max(delay,86400000);
-          unavailableUntil.set(slot,start+pause);
-          await settings.usage?.(slot,reason,pause);
-          trace?.('google_credential_unavailable',{reason,status:response.status,fallback_reason:reason==='authentication'?'provider_authentication_failed':reason==='quota'?'provider_quota_exhausted':'provider_rate_limited'});
-          continue;
-        }
-        if(!response.ok||message||!Array.isArray(data?.images_results))return stop('provider_error',60000);
-        await settings.usage?.(slot,'success');
-        unavailableUntil.delete(slot);
-        return data.images_results;
+        inUse.add(slot);
+        try {
+          try{response=await request(googleEndpoint+'?'+params,{},Math.min(3500,end-start))}
+          catch(e){await pauseSlot(e instanceof Error&&e.name==='TimeoutError'?'timeout':'network',30000);continue}
+          if(response.redirected)return stop('redirect',60000);
+          let data;
+          try{
+            const bytes=await read(response,1500000,true);
+            data=JSON.parse(new TextDecoder().decode(bytes));
+          }catch{
+            // Authentication and quota errors may be returned without a JSON body.
+            if(![401,403,429].includes(response.status)&&response.status<500&&response.status!==408&&response.status>=400)return stop('invalid_request',30000);
+          }
+          const message=typeof data?.error==='string'?data.error:'';
+          const delay=retryDelay(response.headers.get('retry-after'),start);
+          if(/service.wide|global limit|ip (?:address|limit)|suspend|banned|blocked|abuse|terms of service/i.test(message)){
+            return stop('restricted',Math.max(3600000,delay));
+          }
+          const reason=/quota|credits?|out of searches|no (?:more )?searches|exhaust/i.test(message)?'quota':
+            response.status===429||/rate.?limit|too many requests|throughput|hourly limit/i.test(message)?'rate_limit':
+            response.status===401||/invalid api key|api key is invalid|revoked api key/i.test(message)?'authentication':'';
+          if(!reason&&response.status===403)return stop('restricted',Math.max(3600000,delay));
+          if(reason){
+            await pauseSlot(reason,Math.max(delay,reason==='authentication'?86400000:reason==='quota'?3600000:60000));
+            trace?.('google_credential_unavailable',{reason,status:response.status,fallback_reason:reason==='authentication'?'provider_authentication_failed':reason==='quota'?'provider_quota_exhausted':'provider_rate_limited'});
+            continue;
+          }
+          if(response.status>=500||response.status===408||(response.ok&&!data)){
+            await pauseSlot('provider_error',Math.max(delay,30000));continue;
+          }
+          if(!response.ok||message||!Array.isArray(data?.images_results))return stop('provider_error',60000);
+          await settings.usage?.(slot,'success');
+          unavailableUntil.delete(slot);
+          return data.images_results;
+        }finally{inUse.delete(slot)}
       }
       return null;
     }

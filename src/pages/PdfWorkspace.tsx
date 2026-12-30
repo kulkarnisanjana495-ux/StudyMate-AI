@@ -9,7 +9,7 @@ export function PdfWorkspace() {
     <>
       <nav aria-label="PDF tools" className="mx-auto mb-5 flex max-w-5xl flex-wrap gap-2">
         <NavLink to="." end className={tabClass}>Documents and Q&amp;A</NavLink>
-        <NavLink to="study" className={tabClass}>Study sessions and quizzes</NavLink>
+
       </nav>
       <Outlet />
     </>

@@ -1,4 +1,8 @@
-import { ApiError, json, readJson } from '../../pdfLearning/auth.ts';
+import { createHash } from 'node:crypto';
+import { measure, record, timedStart, remainingBudget } from '../startTiming.ts';
+import { configuredKeyCount } from '../../pdfLearning/providers.ts';
+import { startOnEdge } from '../startOnEdge.ts';
+import { ApiError, json, readJson, userClient } from '../../pdfLearning/auth.ts';
 import { callAptitudeRpc, getRecentAptitudeQuestionHistory, isUuid } from '../api.ts';
 import {
   AptitudeGenerationError,
@@ -95,6 +99,10 @@ function validateAttempt(value: unknown, request: GenerationConfig, retryQuestio
   )) {
     throw new ApiError(503, 'Supabase did not return the exact requested retry questions.');
   }
+  if (value.status === 'in_progress') {
+    return { ...value, questions: questions.map(({ id, topicId, categoryId, difficulty, question, options, hint }) =>
+      ({ id, topicId, categoryId, difficulty, question, options, hint })) };
+  }
   return value;
 }
 
@@ -110,6 +118,28 @@ function validateAttemptMode(
 }
 
 export async function POST(request: Request): Promise<Response> {
+  return handleStart(request, true);
+}
+
+// Only reuse a verified batch for the same authenticated student's exact retry.
+const batches = new Map<string,{expires:number; promise:ReturnType<typeof generateAptitudeQuestions>}>();
+function verifiedBatch(user:string, requestId:string, config:GenerationConfig) {
+  const id=createHash('sha256').update(JSON.stringify([user,requestId,config])).digest('hex');
+  for(const [key,row] of batches) if(row.expires<=Date.now()) batches.delete(key);
+  const cached=batches.get(id);
+  if(cached) return cached.promise;
+  const promise=generateAptitudeQuestions(config).catch(error=>{batches.delete(id);throw error;});
+  if(batches.size>=64) batches.delete(batches.keys().next().value!);
+  batches.set(id,{expires:Date.now()+60_000,promise});
+  return promise;
+}
+
+export function handleStart(request: Request, allowEdge: boolean): Promise<Response> {
+  const limit=Number(request.headers.get('x-aptitude-budget-ms'));
+  return timedStart(()=>start(request,allowEdge),!allowEdge && limit>0 ? limit : undefined);
+}
+
+async function start(request: Request, allowEdge: boolean): Promise<Response> {
   try {
     const body = await readJson(request);
     const topicIds = body.topicIds;
@@ -142,13 +172,35 @@ export async function POST(request: Request): Promise<Response> {
       difficulty,
       questionCount: Number(questionCount),
     };
-    const lookup = await callAptitudeRpc(request, 'get_aptitude_question_candidates', {
+    const resolveStart=performance.now();
+    const edge = allowEdge && !retryIds && body.restoreOnly!==true && questionCount===5 &&
+      /^Bearer [\w.-]+$/i.test(request.headers.get('authorization')||'') && !configuredKeyCount();
+    record('credentials',resolveStart);
+    // Delegate the complete workflow once. The Edge handler verifies the student JWT.
+    async function delegate(){
+      const result=await measure('edge',startOnEdge(request,{requestId,topicIds,difficulty,questionCount,practiceMode,durationSeconds}));
+      if(result!==undefined){
+        const attempt=validateAttempt(result,generationConfig);
+        validateAttemptMode(attempt,String(practiceMode),Number(durationSeconds));
+        return json(attempt);
+      }
+    }
+    if(edge){
+      const response=await delegate();
+      if(response)return response;
+    }
+    const session=await measure('auth',userClient(request));
+    const bank=measure('bank',callAptitudeRpc(request, 'get_aptitude_question_candidates', {
       p_request_id: requestId,
       p_topic_ids: generationConfig.topicIds,
       p_difficulty: generationConfig.difficulty,
       p_question_count: generationConfig.questionCount,
       p_retry_question_ids: retryIds || null,
-    }, 'load matching aptitude questions');
+    }, 'load matching aptitude questions',session));
+    const history=!retryIds && body.restoreOnly!==true && questionCount===5
+      ? measure('history',getRecentAptitudeQuestionHistory(request,topicIds,session)).catch(error=>({error}))
+      : Promise.resolve([]);
+    const lookup=await bank;
     if (!isRecord(lookup)) throw new ApiError(503, 'Supabase returned an invalid question bank response.');
     if (lookup.attempt) {
       const existingAttempt = validateAttempt(lookup.attempt, generationConfig, retryIds);
@@ -156,15 +208,17 @@ export async function POST(request: Request): Promise<Response> {
       return json(existingAttempt);
     }
 
+    if (body.restoreOnly === true) return json(null);
     const isFreshTopicPractice = retryIds === undefined;
     if (isFreshTopicPractice && generationConfig.questionCount !== TOPIC_PRACTICE_QUESTION_COUNT) {
       throw new ApiError(400, `Topic practice always contains ${TOPIC_PRACTICE_QUESTION_COUNT} questions.`);
     }
 
+    const recentHistory=await history;
+    if('error' in recentHistory) throw recentHistory.error;
+    const filtering=performance.now();
     const allCandidates = readCandidates(lookup.questions, generationConfig.topicIds, generationConfig.difficulty, retryIds !== undefined);
-    const recentHistory = isFreshTopicPractice
-      ? await getRecentAptitudeQuestionHistory(request, generationConfig.topicIds)
-      : [];
+
     const recentIds = new Set(recentHistory.map((question) => question.id));
     const recentStems = recentHistory.map((question) => question.question);
     const candidates = isFreshTopicPractice
@@ -177,9 +231,10 @@ export async function POST(request: Request): Promise<Response> {
       candidates,
       retryIds,
     );
+    record('filter',filtering);
     let generatedQuestions: GeneratedQuestion[] = [];
     if (selection.generationPlan.length) {
-      const generated = await generateAptitudeQuestions({
+      const batch:GenerationConfig={
         ...generationConfig,
         questionCount: selection.generationPlan.length,
         plan: selection.generationPlan,
@@ -188,8 +243,19 @@ export async function POST(request: Request): Promise<Response> {
           ...selection.bankQuestions.map((question) => question.question),
         ],
         recentlyAttemptedQuestions: recentStems,
-      });
-      generatedQuestions = generated.questions;
+      };
+      try {
+        generatedQuestions=(await verifiedBatch(session.userId,requestId,batch)).questions;
+      } catch(error) {
+        // Only the AI step may fall back to hosted credentials. Database failures
+        // and authorization failures never trigger another provider.
+        if(error instanceof AptitudeGenerationError && error.status>=500 && allowEdge &&
+            !edge && !retryIds && remainingBudget()>3000) {
+          const response=await delegate();
+          if(response)return response;
+        }
+        throw error;
+      }
     }
 
     const generatedById = new Map(generatedQuestions.map((question) => [question.id, question]));
@@ -214,7 +280,7 @@ export async function POST(request: Request): Promise<Response> {
     if (generatedPayload.length !== generatedQuestions.length) {
       throw new ApiError(503, 'The question generator did not provide all generated question details. No attempt was started.');
     }
-    const result = await callAptitudeRpc(request, 'start_aptitude_attempt_with_questions', {
+    const result = await measure('persistence',callAptitudeRpc(request, 'start_aptitude_attempt_with_questions', {
       p_request_id: requestId,
       p_mode: 'practice',
       p_practice_mode: practiceMode,
@@ -226,7 +292,7 @@ export async function POST(request: Request): Promise<Response> {
       p_question_ids: questionIds,
       p_generated_questions: generatedPayload,
       p_retry_question_ids: retryIds || null,
-    }, 'start the aptitude attempt');
+    }, 'start the aptitude attempt',session));
     const attempt = validateAttempt(result, generationConfig, retryIds);
     validateAttemptMode(attempt, String(practiceMode), Number(durationSeconds));
     return json(attempt);

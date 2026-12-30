@@ -8,12 +8,12 @@ export const adapters:Record<string,{endpoint:string;model:string;defaultVision?
   GROQ:{defaultVision:true,wire:'groq',endpoint:'https://api.groq.com/openai/v1/chat/completions',model:'qwen/qwen3.8-27b'},
   NVIDIA:{wire:'chat',endpoint:'https://integrate.api.nvidia.com/v1/chat/completions',model:'nvidia/nemotron-3.5-lightning-30b-a3b'}
 };
-const priority=Object.keys(adapters);
+const priority=()=>Object.keys(adapters);
 export function registeredProvider(value:unknown):value is string {
   return typeof value==='string' && Object.hasOwn(adapters,value);
 }
 export function providerSetting(name:string){
-  return priority.some(p=>new RegExp('^'+p+'_(API_KEY_?\\d*|MODEL|RAG_MODEL|VISION_MODEL|ENABLED)$').test(name)) || name==='NVIDIA_API';
+  return priority().some(p=>new RegExp('^'+p+'_(API_KEY_?\\d*|MODEL|RAG_MODEL|VISION_MODEL|ENABLED)$').test(name)) || /^NVIDIA_API(?:_?\d+)?$/.test(name);
 }
 export function modelFor(provider:string,visual:boolean,env:Environment=local()){
   return (visual && env[provider+'_VISION_MODEL']?.trim()) || env[provider+'_MODEL']?.trim() ||
@@ -36,19 +36,19 @@ function configured(provider:string, visual:boolean, env:Environment) {
   const pattern = new RegExp('^'+provider+'_API_KEY_?\\d*$');
   return Object.entries(env).flatMap(([name,value])=>{
     const key = value?.trim();
-    const alias = provider==='NVIDIA' && name==='NVIDIA_API';
+    const alias = provider==='NVIDIA' && /^NVIDIA_API(?:_?\d+)?$/.test(name);
     if (!key || !(alias || pattern.test(name))) return [];
     return [{provider,key,name,model:modelFor(provider,visual,env)}];
   });
 }
 
 export function configuredProviders(visual:boolean,env:Environment=local()) {
-  return priority.filter(provider=>configured(provider,visual,env).length>0);
+  return priority().filter(provider=>configured(provider,visual,env).length>0);
 }
 
 export function providers(visual:boolean,env:Environment=local()) {
   const seen = new Set<string>();
-  return priority.flatMap(provider=>{
+  return priority().flatMap(provider=>{
     const keys = configured(provider,visual,env).filter(({key})=>{
       if (seen.has(key) || (cooldown.get(key) || 0)>Date.now()) return false;
       seen.add(key);
@@ -62,16 +62,17 @@ export function providers(visual:boolean,env:Environment=local()) {
   });
 }
 
-export function penalize(key:string,status:number|null,retryAfter?:string|null) {
+export function penalize(key:string,status:number|null,retryAfter?:string|null,temporary=false) {
   const wait=retryAfter ? (/^\d+$/.test(retryAfter)?Number(retryAfter)*1000:Date.parse(retryAfter)-Date.now()) : 0;
   const until=Date.now()+([401,403].includes(status||0)?Infinity:status===429?Math.min(3600000,Math.max(1000,wait||60000)):10000);
-  cooldown.set(key,Math.max(until,cooldown.get(key)||0));
+  const temporaryUntil=Date.now()+Math.max(wait||0,Number.isFinite(until)?until-Date.now():900000);
+  cooldown.set(key,Math.max(temporary?temporaryUntil:until,cooldown.get(key)||0));
 }
 
 export function coolingCount(env:Environment=local()){
-  return new Set(priority.flatMap(p=>configured(p,false,env)).filter(({key})=>(cooldown.get(key)||0)>Date.now()).map(c=>c.key)).size;
+  return new Set(priority().flatMap(p=>configured(p,false,env)).filter(({key})=>(cooldown.get(key)||0)>Date.now()).map(c=>c.key)).size;
 }
 
 export function resetProviderHealth() { cooldown.clear(); offsets.clear(); }
 
-export function configuredKeyCount(env:Environment=local()){return new Set(priority.flatMap(p=>configured(p,false,env).map(c=>c.key))).size}
+export function configuredKeyCount(env:Environment=local()){return new Set(priority().flatMap(p=>configured(p,false,env).map(c=>c.key))).size}

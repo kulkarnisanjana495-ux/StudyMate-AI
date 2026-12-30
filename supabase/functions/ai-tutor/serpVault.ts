@@ -10,20 +10,26 @@ function database(){
 
 // Never pass SQL exceptions or credential values into provider traces.
 export async function imageCredentials(){
+  const values=new Map<string,string>();
+  for(const name of ['SERPAPI_API_KEY',...Array.from({length:16},(_,i)=>'SERPAPI_API_KEY_'+(i+1))]){
+    const key=Deno.env.get(name)?.trim();
+    if(key)values.set(name,key);
+  }
   try {
     const sql=database();
-    const rows=await sql`
+    const [schema]=await sql`select to_regclass('tutor_private.serpapi_status') is not null as status,
+      to_regclass('tutor_private.image_usage') is not null as usage`;
+    if(!schema.usage)retryUsageAt=Date.now()+60000;
+    if(!schema.status && !schema.usage)return values;
+    const rows=schema.status?await sql`
       select s.slot, s.enabled and coalesce(s.cooldown_until<=now(),true) as available,
         case when s.enabled and coalesce(s.cooldown_until<=now(),true) then d.decrypted_secret end as value
       from tutor_private.serpapi_status s
       left join vault.decrypted_secrets d on d.name=s.slot
-      where s.slot <> 'cache' order by length(s.slot),s.slot`;
-    const values=new Map<string,string>();
-    if(rows.some(r=>r.slot==='provider'&&!r.available))return values;
-    for(const name of ['SERPAPI_API_KEY',...Array.from({length:16},(_,i)=>'SERPAPI_API_KEY_'+(i+1))]){
-      const key=Deno.env.get(name)?.trim();
-      if(key)values.set(name,key);
-    }
+      where s.slot <> 'cache' order by length(s.slot),s.slot`
+      :await sql`select slot, enabled and coalesce(cooldown_until<=now(),true) as available,
+        null::text as value from tutor_private.image_usage where slot <> 'cache'`;
+    if(rows.some(r=>r.slot==='provider'&&!r.available))return new Map<string,string>();
     for(const row of rows){
       if(!/^SERPAPI_API_KEY(?:_[1-9][0-9]*)?$/.test(row.slot))continue;
       if(!row.available)values.delete(row.slot);
@@ -36,7 +42,9 @@ export async function imageCredentials(){
   }
 }
 
+let retryUsageAt=0;
 export async function recordImageUsage(slot:string,category:string,delay=0){
+  if(Date.now()<retryUsageAt)return;
   try {
     const sql=database();
     const hit=category==='cache_hit';
@@ -50,5 +58,5 @@ export async function recordImageUsage(slot:string,category:string,delay=0){
       last_failure=coalesce(excluded.last_failure,u.last_failure),
       cooldown_until=greatest(u.cooldown_until,excluded.cooldown_until),
       cache_hits=u.cache_hits+excluded.cache_hits,avoided=u.avoided+excluded.avoided`;
-  }catch{console.warn('Image usage recording unavailable')}
+  }catch{retryUsageAt=Date.now()+60000;console.warn('Image usage recording unavailable')}
 }

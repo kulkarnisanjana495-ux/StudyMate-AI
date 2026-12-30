@@ -22,11 +22,13 @@ export interface StartAptitudeRequest {
 }
 export interface AptitudeAnswerReveal { correctOption: number; explanation: string; isCorrect: boolean }
 
-async function postAptitudeRequest<T>(path: string, body: unknown): Promise<T> {
+async function postAptitudeRequest<T>(path: string, body: unknown, status?: (message:string)=>void): Promise<T> {
   const { data, error } = await supabase.auth.getSession();
   if (error || !data.session?.access_token) throw new Error('Sign in again to continue.');
-  const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + data.session.access_token }, body: JSON.stringify(body) });
-  const result = await response.json().catch(() => ({})) as T & { error?: string };
+  status?.('Checking available questions and generating any missing ones...');
+  const response = await fetch(path, { signal: path.endsWith('/generate') ? AbortSignal.timeout(48_000) : undefined, method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + data.session.access_token }, body: JSON.stringify(body) });
+  if(response.ok) status?.('Preparing your practice session...');
+  const result = await response.json().catch(() => { throw new Error('The practice service returned an incomplete response. Please retry.'); }) as T & { error?: string };
   if (!response.ok) throw new Error(result.error || 'Aptitude Practice could not complete the request.');
   return result;
 }
@@ -46,8 +48,13 @@ function fromRpc(value: Record<string, unknown>): AptitudeAttempt {
   };
 }
 
-export async function startAptitudeAttempt(request: StartAptitudeRequest): Promise<AptitudeAttempt> {
-  return fromRpc(await postAptitudeRequest<Record<string, unknown>>('/api/aptitude/generate', request));
+export async function restoreAptitudeStart(request: StartAptitudeRequest): Promise<AptitudeAttempt | null> {
+  const value = await postAptitudeRequest<Record<string, unknown> | null>('/api/aptitude/generate', { ...request, restoreOnly: true });
+  return value ? fromRpc(value) : null;
+}
+
+export async function startAptitudeAttempt(request: StartAptitudeRequest, status?: (message:string)=>void): Promise<AptitudeAttempt> {
+  return fromRpc(await postAptitudeRequest<Record<string, unknown>>('/api/aptitude/generate', request, status));
 }
 export async function getAptitudeAttempt(attemptId: string): Promise<AptitudeAttempt> {
   return fromRpc(await postAptitudeRequest<Record<string, unknown>>('/api/aptitude/attempt', { attemptId }));

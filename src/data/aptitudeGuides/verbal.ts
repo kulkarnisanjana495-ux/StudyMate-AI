@@ -1,4 +1,4 @@
-import type { AptitudeTopic } from './types';
+import type { AptitudeTopic } from './types.ts';
 const C='verbal',N='Verbal Ability';
 const t=(id:string,name:string,introduction:string,concepts:string,formulas:string,methods:string,shortcut:string,examplePrompt:string,exampleSteps:string[],...tail:string[]):AptitudeTopic=>({id,name,categoryId:C,categoryName:N,introduction,concepts,formulas,methods,shortcut,examplePrompt,exampleSteps,exampleAnswer:tail.length===3?tail[0]:undefined,commonMistakes:tail.length===3?tail[1]:tail[0],placementTip:tail.length===3?tail[2]:tail[1]});
 export const verbalTopics:AptitudeTopic[]=[

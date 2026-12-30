@@ -192,7 +192,7 @@ test('open textbook requires file-specific license, creator and matching asset',
   assert.equal(result?.meta.license,'CC BY 4.0');
 });
 
-test('authentication rotates but account exhaustion stops all SerpApi slots',async()=>{
+test('authentication, quota and rate limits rotate individual slots',async()=>{
   const lookup=createImageLookup();
   const names:string[]=[],sent:string[]=[],events:unknown[]=[];
   const secrets:Record<string,string>={
@@ -220,13 +220,14 @@ test('authentication rotates but account exhaustion stops all SerpApi slots',asy
   for(const q of ['Explain plant cell','Draw a flowchart for addition'])await lookup(q,'',settings);
   assert.equal(names.length,0);
   const r=await lookup(question,'',settings);
-  assert.equal(r?.meta.provider,'Wikimedia Commons');
-  assert.deepEqual(sent,['expired-test','quota-test']);
+  assert.equal(r?.meta.provider,'Google Images via SerpApi');
+  assert.deepEqual(sent,['expired-test','quota-test','limited-test','active-test']);
   const readCount=names.length;
   await lookup(question.toUpperCase(),'',settings);
   assert.equal(names.length,readCount);
   await lookup('Draw a plant cell membrane.','',settings);
-  assert.deepEqual(sent,['expired-test','quota-test']);
+  assert.deepEqual(sent.slice(0,4),['expired-test','quota-test','limited-test','active-test']);
+  assert.ok(sent.slice(4).every(key=>key==='active-test'));
   assert.ok(names.every(name=>/^SERPAPI_API_KEY(?:_\d+)?$/.test(name)));
   assert.doesNotMatch(JSON.stringify([events,r?.meta]),/-test|other/);
 });
@@ -482,14 +483,62 @@ test('dynamic Vault slots honor capability, deduplicate and fail over on invalid
         const url=new URL(String(input));
         if(url.hostname!=='serpapi.com')return fetcher(input,init);
         sent.push(url.searchParams.get('api_key')!);
-        if(!status)throw new DOMException('timeout','TimeoutError');
+        if(!status&&sent.length===1)throw new DOMException('timeout','TimeoutError');
         if(sent.length===1)return Response.json({},{status});
         return Response.json({images_results:[googleHit('Plant cell structure-en.svg')]});
       }
     });
     assert.ok(result);
-    assert.deepEqual(sent,status===401?['first','second']:['first']);
-    assert.ok(events.includes(status===401?'SERPAPI_API_KEY_59:success':'provider:'+(status===429?'rate_limit':status?'provider_error':'timeout')));
+    assert.deepEqual(sent,['first','second']);
+    assert.ok(events.includes('SERPAPI_API_KEY_59:success'));
     assert.doesNotMatch(events.join(),/first|second|other/);
   }
+});
+
+test('three distinct search slots rotate after quota and timeout, cache hits use none',async()=>{
+  const lookup=createImageLookup();
+  const sent:string[]=[];
+  const {fetcher}=fixture([page()]);
+  const settings={
+    credentials:async()=>new Map([['SERPAPI_API_KEY','slot1'],['SERPAPI_API_KEY_2','slot2'],['SERPAPI_API_KEY_3','slot3']]),
+    fetcher:async(input:RequestInfo|URL,init?:RequestInit)=>{
+      const url=new URL(String(input));
+      if(url.hostname!=='serpapi.com')return fetcher(input,init);
+      sent.push(url.searchParams.get('api_key')!);
+      if(sent.length===1)return Response.json({error:'quota exhausted'},{status:429});
+      if(sent.length===2)throw new DOMException('timeout','TimeoutError');
+      return Response.json({images_results:[googleHit('Plant cell structure-en.svg')]});
+    }
+  };
+  assert.equal(await lookup('Explain a plant cell','',settings),null);
+  const first=await lookup(question,'',settings);
+  assert.equal(first?.meta.provider,'Google Images via SerpApi');
+  assert.equal(await lookup(question.toUpperCase(),'',settings),first);
+  assert.deepEqual(sent,['slot1','slot2','slot3']);
+  assert.doesNotMatch(JSON.stringify(first?.meta),/slot[123]/);
+});
+
+test('concurrent independent image searches reserve separate slots and respect cooldown expiry',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1700000000000});
+  const lookup=createImageLookup();
+  const seen:string[]=[];
+  const {fetcher}=fixture([page()]);
+  const settings={
+    credentials:async()=>new Map([['SERPAPI_API_KEY','a'],['SERPAPI_API_KEY_2','b'],['SERPAPI_API_KEY_3','c']]),
+    fetcher:async(input:RequestInfo|URL,init?:RequestInit)=>{
+      const url=new URL(String(input));
+      if(url.hostname!=='serpapi.com')return fetcher(input,init);
+      seen.push(url.searchParams.get('api_key')!);
+      await new Promise(r=>setTimeout(r,1));
+      return new Response(null,{status:429,headers:{'Retry-After':'120'}});
+    }
+  };
+  await Promise.all([lookup(question,'',settings),lookup('Draw a plant cell membrane.','',settings)]);
+  assert.deepEqual(seen,['a','b','c']);
+  t.mock.timers.tick(61000);
+  await lookup('Draw a labelled animal cell','',settings);
+  assert.equal(seen.length,3);
+  t.mock.timers.tick(61000);
+  await lookup('Draw a labelled human heart','',settings);
+  assert.ok(seen.length>3);
 });

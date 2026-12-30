@@ -669,6 +669,45 @@ Deno.serve(async (request: Request) => {
     }
     emitCheckpoint('auth_validated', 'success', { error_category: 'none', duration_ms: authMs });
 
+    // Use an owned, answered PDF turn. Never accept a client-supplied search query,
+    // document excerpt, storage path or instruction to skip a verified PDF figure.
+    if(action==='pdf_reference_diagram'){
+      if(typeof body.historyId!=='string'||!/^[a-f0-9-]{36}$/i.test(body.historyId))
+        return jsonResponse({error:'Invalid question.'},400);
+      const {data:turn,error}=await userClient.from('pdf_question_history')
+        .select('question,source_pages').eq('id',body.historyId).eq('user_id',auth.user.id)
+        .eq('status','answered').maybeSingle();
+      if(error||!turn)return jsonResponse({error:'Question unavailable.'},404);
+      if(!Array.isArray(turn.source_pages)||turn.source_pages.some((p:{diagram?:unknown})=>p?.diagram))
+        return jsonResponse({diagram:null});
+      const query=imageQuery(turn.question);
+      if(!query)return jsonResponse({diagram:null});
+      const storage=serviceClient();
+      const keys=visualProviders(name=>Deno.env.get(name),()=>{});
+      const asset=await persistentDiagram({
+        store:diagramStore(storage),owner:auth.user.id,question:turn.question,answer:'',
+        log:event=>{if(event==='diagram_cache_hit')void recordImageUsage('cache','cache_hit')},
+        produce:async(refresh,cacheScope)=>{
+          if(body.cacheOnly===true)return null;
+          const vision={geminiKey:keys.vision,visionFetch:keys.visionFetch,visionModel:Deno.env.get('TUTOR_VISION_MODEL')};
+          const found=await lookupEducationalImage(turn.question,'',{
+            ...vision,cacheScope,refresh,credentials:imageCredentials,usage:recordImageUsage,
+            openverseToken:Deno.env.get('OPENVERSE_ACCESS_TOKEN'),
+            contact:Deno.env.get('TUTOR_IMAGE_CONTACT')||Deno.env.get('SUPABASE_URL')
+          });
+          if(found)return {...found,verified:found.meta.validation==='vision'};
+          if(!keys.image||!keys.vision)return null;
+          const bytes=await textbookImage(query.topic,{subject:query.topic},keys.image,keys.model,keys.imageFetch);
+          if(!bytes||!await verifyGenerated(query.topic,bytes,vision))return null;
+          return {bytes,mime:'image/png',meta:null,verified:true};
+        }
+      });
+      if(!asset)return jsonResponse({diagram:null});
+      const {data:signed}=await storage.storage.from('ai-tutor-pdfs').createSignedUrl(asset.imagePath,1800);
+      return jsonResponse({diagram:signed?{url:signed.signedUrl,caption:asset.online?.caption||query.topic,
+        source:asset.online?.sourceUrl,credit:asset.online?.attribution,license:asset.online?.licenseUrl}:null});
+    }
+
     const deletionRequest = parseTutorDeletionRequest(body);
     const admin = serviceClient();
 

@@ -1,10 +1,10 @@
-import { quantitativeTopics } from './aptitudeGuides/quantitative';
-import { reasoningTopics } from './aptitudeGuides/reasoning';
-import { verbalTopics } from './aptitudeGuides/verbal';
-import { dataInterpretationTopics } from './aptitudeGuides/dataInterpretation';
-import type { AptitudeCategory, AptitudeTopic } from './aptitudeGuides/types';
+import { quantitativeTopics } from './aptitudeGuides/quantitative.ts';
+import { reasoningTopics } from './aptitudeGuides/reasoning.ts';
+import { verbalTopics } from './aptitudeGuides/verbal.ts';
+import { dataInterpretationTopics } from './aptitudeGuides/dataInterpretation.ts';
+import type { AptitudeCategory, AptitudeTopic } from './aptitudeGuides/types.ts';
 
-export type { AptitudeCategory, AptitudeTopic } from './aptitudeGuides/types';
+export type { AptitudeCategory, AptitudeTopic } from './aptitudeGuides/types.ts';
 
 export const APTITUDE_CATEGORIES: AptitudeCategory[] = [
   { id: 'quantitative', name: 'Quantitative Aptitude', description: 'Build calculation speed by translating quantities into equations and checking units.', topics: quantitativeTopics },

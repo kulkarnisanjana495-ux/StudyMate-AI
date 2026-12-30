@@ -1,3 +1,4 @@
+import { PdfReferenceDiagram } from './PdfReferenceDiagram';
 import { PdfOriginalDiagram } from './PdfOriginalDiagram';
 import React, { useEffect, useRef, useState } from 'react';
 import {StudyAnswer,AnswerActions,ShareButton} from './StudyAnswer';
@@ -17,6 +18,7 @@ interface PdfQuestionPanelProps {
 }
 export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, selectedDocument,onSelectDocument }) => {
   const [history, setHistory] = useState<PdfQuestionHistory[]>([]);
+  const [freshDiagramId,setFreshDiagramId]=useState<string>();
   const [activeHistory, setActiveHistory] = useState<PdfQuestionHistory | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
@@ -118,7 +120,7 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
         created_at: new Date().toISOString(),
       };
       setHistory(answer.status==='answered'?[current,...saved.filter(r=>r.id!==current.id)]:saved);
-      setActiveHistory(current);
+      setFreshDiagramId(current.id);setActiveHistory(current);
       setFollowUpMarks(String(current.marks));
     } catch (error) {
       setQuestionError(error instanceof Error ? error.message : 'Could not generate an answer. Retry in a moment.');
@@ -149,7 +151,7 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
       const current: PdfQuestionHistory = { ...parent, conversation_id:chatId(parent),parent_id:parent.id,revision_of:null,...result, question: text, marks: parsed.marks, error_message: null, created_at: new Date().toISOString() };
       if (result.status !== 'answered') { setQuestionError(result.answer || 'The PDF could not support this follow-up.'); return; }
       setThread(previous => [...previous, parent]);
-      setActiveHistory(current);
+      setFreshDiagramId(current.id);setActiveHistory(current);
       setFollowUp('');
       setHistory(previous => [current, ...previous.filter(item => item.id !== current.id)]);
     } catch (error) {
@@ -160,6 +162,7 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
     if (submitting) return;
     setDraft(null);
     if(item.document_id && item.document_id!==selectedDocument?.id)onSelectDocument?.(item.document_id);
+    setFreshDiagramId(undefined);
     setThread(branch(history,item).slice(0,-1));
     setFollowUp('');
     setFollowUpMarks(String(item.marks));
@@ -226,7 +229,7 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
         if(result.status!=='answered') return setQuestionError(result.answer || 'Insufficient PDF evidence.');
         const updated = {...item,conversation_id:chatId(item),revision_of:item.id,...result,question:text,marks:parsed.marks,created_at:new Date().toISOString()};
         setThread(before);
-        setActiveHistory(updated);
+        setFreshDiagramId(updated.id);setActiveHistory(updated);
         setHistory(rows=>[updated,...rows.filter(row=>row.id!==updated.id)]);
         setFollowUp('');
         setFollowUpMarks(draft.marks);
@@ -289,6 +292,7 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
                 <article className="pdf-answer min-w-0 space-y-3 text-sm text-slate-800 dark:text-slate-200">
                   <StudyAnswer answer={activeAnswer}/>
                   <PdfOriginalDiagram item={activeHistory} document={selectedDocument}/>
+                  <PdfReferenceDiagram key={activeHistory.id} item={activeHistory} fresh={freshDiagramId===activeHistory.id}/>
                 </article>
                 {activeHistory.source_pages?.length > 0 && (
                   <div className="border-t border-slate-200 dark:border-slate-800 pt-4">

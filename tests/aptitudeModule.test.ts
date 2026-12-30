@@ -1,7 +1,8 @@
+import { adapters, penalize, providers, resetProviderHealth } from '../server/pdfLearning/providers';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { afterEach, test } from 'node:test';
-import { POST as startAttempt } from '../server/aptitude/routes/generate';
+import { POST as startAttempt, handleStart } from '../server/aptitude/routes/generate';
 import { POST as updateBookmarks } from '../server/aptitude/routes/bookmarks';
 import { POST as saveResponse } from '../server/aptitude/routes/response';
 import { POST as submitAttempt } from '../server/aptitude/routes/submit';
@@ -9,11 +10,11 @@ import { APTITUDE_CATEGORIES, APTITUDE_TOPICS } from '../src/data/aptitudeSyllab
 import { APTITUDE_LEARNING_RESOURCES } from '../src/data/aptitudeResources';
 import { calculateSummary, type AptitudeQuestion, type AptitudeResponse } from '../src/services/aptitude/aptitudeService';
 import { secondsRemaining } from '../src/services/aptitude/session';
-import { generateAptitudeQuestions, type AptitudeQuestionCandidate, type Difficulty } from '../server/aptitude/questionGeneration';
+import { arithmeticMismatch, generateAptitudeQuestions, type AptitudeQuestionCandidate, type Difficulty } from '../server/aptitude/questionGeneration';
 
 const originalFetch = globalThis.fetch;
-const originalEnv={VITE_SUPABASE_URL:process.env.VITE_SUPABASE_URL,VITE_SUPABASE_ANON_KEY:process.env.VITE_SUPABASE_ANON_KEY,GEMINI_API_KEY:process.env.GEMINI_API_KEY,GROQ_API_KEY:process.env.GROQ_API_KEY,NVIDIA_API_KEY:process.env.NVIDIA_API_KEY,NVIDIA_MODEL:process.env.NVIDIA_MODEL};
-afterEach(() => { globalThis.fetch = originalFetch;for(const [key,value] of Object.entries(originalEnv)){if(value===undefined)delete process.env[key];else process.env[key]=value;} });
+const originalEnv={NVIDIA_API:process.env.NVIDIA_API,GROQ_API_KEY_02:process.env.GROQ_API_KEY_02,VITE_SUPABASE_URL:process.env.VITE_SUPABASE_URL,VITE_SUPABASE_ANON_KEY:process.env.VITE_SUPABASE_ANON_KEY,GEMINI_API_KEY:process.env.GEMINI_API_KEY,GROQ_API_KEY:process.env.GROQ_API_KEY,NVIDIA_API_KEY:process.env.NVIDIA_API_KEY,NVIDIA_MODEL:process.env.NVIDIA_MODEL};
+afterEach(() => {resetProviderHealth(); globalThis.fetch = originalFetch;for(const [key,value] of Object.entries(originalEnv)){if(value===undefined)delete process.env[key];else process.env[key]=value;} });
 
 async function getQuestionSeed() {
   const sql = await readFile('supabase/migrations/20261118130000_seed_aptitude_questions_and_workflows.sql', 'utf8');
@@ -57,6 +58,7 @@ interface AptitudeStubOptions {
 }
 
 function installAptitudeStartStubs(options: AptitudeStubOptions) {
+  resetProviderHealth();
   process.env.VITE_SUPABASE_URL='https://aptitude-test.supabase.co';
   process.env.VITE_SUPABASE_ANON_KEY='test-anon-key';
   if(options.nvidiaOnly){
@@ -169,6 +171,7 @@ function installAptitudeStartStubs(options: AptitudeStubOptions) {
     const body=typeof init?.body==='string'?JSON.parse(init.body) as Record<string,unknown>:undefined;
     const authorization=new Headers(init?.headers).get('authorization')||undefined;
     calls.push({host:url.hostname,path:url.pathname,query:url.search,body,authorization});
+    if(url.pathname==='/functions/v1/aptitude-generate')return new Response(null,{status:404});
     if(url.pathname==='/auth/v1/user')return Response.json({id:'10000000-0000-4000-8000-000000000001'});
     if(url.pathname==='/rest/v1/rpc/get_aptitude_question_candidates')return Response.json({attempt:null,questions:options.candidates});
     if(url.pathname==='/rest/v1/aptitude_attempts')return Response.json(
@@ -234,7 +237,7 @@ function installAptitudeStartStubs(options: AptitudeStubOptions) {
   return calls;
 }
 
-function startRequest(topicIds:string[],difficulty:Difficulty,questionCount:number,requestId='10000000-0000-4000-8000-000000000002') {
+function startRequest(topicIds:string[],difficulty:Difficulty,questionCount:number,requestId:string=crypto.randomUUID()) {
   return startAttempt(new Request('http://localhost/api/aptitude/generate',{
     method:'POST',headers:{Authorization:'Bearer test-user-token','Content-Type':'application/json'},
     body:JSON.stringify({requestId,practiceMode:'practice',topicIds,difficulty,questionCount,durationSeconds:0}),
@@ -358,6 +361,7 @@ test('question-start RPC returns only prompt data and does not depend on AI prov
   let authenticatedRpc=false;
   globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === 'string' || input instanceof URL ? input.toString() : input.url);
+    if(url.pathname==='/functions/v1/aptitude-generate')return new Response(null,{status:404});
     if (url.pathname === '/auth/v1/user') return Response.json({ id: userId });
     if (url.pathname === '/rest/v1/rpc/get_aptitude_question_candidates') {
       const headers=new Headers(init?.headers);
@@ -571,9 +575,9 @@ test('NVIDIA failure falls back to Gemini, and Groq is used only after Gemini al
     const result=await response.json();
     assert.equal(response.status,503);
     assert.match(result.error,/Configured providers \(NVIDIA, Gemini, Groq\) could not generate and verify/);
-    assert.equal(calls.filter((call)=>call.host==='generativelanguage.googleapis.com').length,3);
-    assert.equal(calls.filter((call)=>call.host==='api.groq.com').length,3);
-    assert.equal(calls.filter((call)=>call.host==='integrate.api.nvidia.com').length,3);
+    assert.equal(calls.filter((call)=>call.host==='generativelanguage.googleapis.com').length,1);
+    assert.equal(calls.filter((call)=>call.host==='api.groq.com').length,1);
+    assert.equal(calls.filter((call)=>call.host==='integrate.api.nvidia.com').length,1);
     assert.equal(calls.some((call)=>call.path==='/rest/v1/rpc/start_aptitude_attempt_with_questions'),false);
   });
 });
@@ -628,7 +632,7 @@ test('NVIDIA input-limit responses are classified separately and retried as sing
   assert.equal(calls.some((call)=>call.host==='generativelanguage.googleapis.com'||call.host==='api.groq.com'),false);
 });
 
-test('NVIDIA-only generation combines five small batches into ten verified questions', async () => {
+test('NVIDIA-only generation combines two batches into ten verified questions', async () => {
   const calls=installAptitudeStartStubs({candidates:[],nvidiaOnly:true});
   const result=await generateAptitudeQuestions({
     topicIds:['number-system'],difficulty:'medium',questionCount:10,
@@ -636,7 +640,7 @@ test('NVIDIA-only generation combines five small batches into ten verified quest
   const generationCalls=calls.filter((call)=>call.host==='integrate.api.nvidia.com'&&
     isGenerationPrompt(providerPrompt(call)));
   assert.equal(result.questions.length,10);
-  assert.deepEqual(generationCalls.map((call)=>promptPlan(providerPrompt(call)).length),[2,2,2,2,2]);
+  assert.deepEqual(generationCalls.map((call)=>promptPlan(providerPrompt(call)).length),[5,5]);
   assert.equal(calls.some((call)=>call.host==='generativelanguage.googleapis.com'||call.host==='api.groq.com'),false);
 });
 
@@ -651,7 +655,7 @@ test('NVIDIA partial responses request only the remaining count and combine veri
   const requestedCounts=generationCalls.map((call)=>promptPlan(providerPrompt(call)).length);
   assert.equal(response.status,200,JSON.stringify(result));
   assert.equal(result.questions.length,5);
-  assert.deepEqual(requestedCounts,[2,1,2,1,1]);
+  assert.deepEqual(requestedCounts,[5,4,3,2,1]);
   assert.equal(new Set(result.questions.map((question:{question:string})=>question.question)).size,5);
   assert.equal(calls.some((call)=>call.host==='generativelanguage.googleapis.com'),false);
   assert.equal(calls.some((call)=>call.host==='api.groq.com'),false);
@@ -693,7 +697,7 @@ test('duplicate NVIDIA questions are rejected and only their missing slots are r
   assert.equal(response.status,200,JSON.stringify(result));
   assert.equal(result.questions.length,5);
   assert.equal(new Set(result.questions.map((question:{question:string})=>question.question)).size,5);
-  assert.equal(generationCalls.length,5);
+  assert.equal(generationCalls.length,4);
   assert.equal(calls.some((call)=>call.host==='generativelanguage.googleapis.com'),false);
   assert.equal(calls.some((call)=>call.host==='api.groq.com'),false);
 });
@@ -713,7 +717,7 @@ test('Gemini HTTP 429 immediately falls back to Groq after NVIDIA fails', async 
 
 test('a later provider fills only the remaining batch after NVIDIA questions were verified', async () => {
   const calls=installAptitudeStartStubs({
-    candidates:[],nvidiaStatuses:[undefined,undefined,503,503,503],
+    candidates:[],nvidiaQuestionCounts:[2],nvidiaStatuses:[undefined,undefined,503,503,503],
   });
   const response=await startRequest(['number-system'],'easy',5);
   const result=await response.json();
@@ -729,7 +733,7 @@ test('a later provider fills only the remaining batch after NVIDIA questions wer
     .map(providerPrompt)
     .filter((prompt)=>prompt.startsWith('Create original placement aptitude multiple-choice questions.'))
     .map((prompt)=>promptPlan(prompt));
-  assert.deepEqual(nvidiaGenerationPlans.map((plan)=>plan.length),[2,2,2,2]);
+  assert.deepEqual(nvidiaGenerationPlans.map((plan)=>plan.length),[5,3]);
   assert.deepEqual(geminiGenerationPlans.map((plan)=>plan.length),[3]);
   assert.equal(result.questions.slice(0,2).every((question:{question:string},index:number)=>/case[1-2],/.test(question.question)),true);
   assert.equal(result.questions.slice(2).every((question:{question:string},index:number)=>/case[3-5],/.test(question.question)),true);
@@ -802,28 +806,30 @@ test('NVIDIA invalid JSON is rejected and no incomplete attempt is saved', async
   assert.equal(calls.some((call)=>call.path==='/rest/v1/rpc/start_aptitude_attempt_with_questions'),false);
 });
 
-test('NVIDIA retries transient 502, 503, and timeout failures with a success limit', async (t) => {
+test('NVIDIA fails over immediately on 502, 503 and timeout', async (t) => {
   for(const status of [502,503]){
     await t.test(`HTTP ${status}`,async()=>{
       const calls=installAptitudeStartStubs({
-        candidates:[],geminiStatus:503,groqStatus:503,nvidiaStatuses:[status],
+        candidates:[],groqStatus:503,nvidiaStatuses:[status],
       });
       const response=await startRequest(['number-system'],'easy',5);
       const result=await response.json();
       assert.equal(response.status,200,JSON.stringify(result));
       assert.equal(result.questions.length,5);
-      assert.ok(calls.filter((call)=>call.host==='integrate.api.nvidia.com').length>2);
+      assert.equal(calls.filter((call)=>call.host==='integrate.api.nvidia.com').length,1);
+    assert.equal(calls.filter(c=>c.host==='generativelanguage.googleapis.com').length,2);
     });
   }
   await t.test('timeout',async()=>{
     const calls=installAptitudeStartStubs({
-      candidates:[],geminiStatus:503,groqStatus:503,nvidiaTimeouts:1,
+      candidates:[],groqStatus:503,nvidiaTimeouts:1,
     });
     const response=await startRequest(['number-system'],'easy',5);
     const result=await response.json();
     assert.equal(response.status,200,JSON.stringify(result));
     assert.equal(result.questions.length,5);
-    assert.ok(calls.filter((call)=>call.host==='integrate.api.nvidia.com').length>2);
+    assert.equal(calls.filter((call)=>call.host==='integrate.api.nvidia.com').length,1);
+    assert.equal(calls.filter(c=>c.host==='generativelanguage.googleapis.com').length,2);
   });
 });
 
@@ -857,22 +863,22 @@ test('NVIDIA token-limited generation splits batches and still returns the exact
       reasoningBudget:call.body?.reasoning_budget as number,
     };
   });
-  assert.ok(requests.every((request)=>request.count<=2));
+  assert.deepEqual(requests.slice(0,4).map(request=>request.count),[5,3,2,1]);
   assert.ok(requests.some((request)=>request.count===2&&request.outputTokens===1024));
   assert.ok(requests.some((request)=>request.count===1&&request.outputTokens===512));
   assert.ok(requests.every((request)=>request.reasoningBudget>0&&request.reasoningBudget<request.outputTokens));
 });
 
-test('Gemini retries a transient 503 once after NVIDIA fails', async () => {
+test('Gemini 503 after NVIDIA failure immediately selects Groq', async () => {
   const calls=installAptitudeStartStubs({candidates:[],nvidiaStatus:503,geminiStatuses:[503]});
   const response=await startRequest(['number-system'],'easy',5);
   const result=await response.json();
   assert.equal(response.status,200,JSON.stringify(result));
   assert.equal(result.questions.length,5);
-  assert.equal(calls.filter((call)=>call.host==='generativelanguage.googleapis.com').length,3);
+  assert.equal(calls.filter((call)=>call.host==='generativelanguage.googleapis.com').length,1);
   assert.ok(calls.findIndex((call)=>call.host==='integrate.api.nvidia.com')<
     calls.findIndex((call)=>call.host==='generativelanguage.googleapis.com'));
-  assert.equal(calls.some((call)=>call.host==='api.groq.com'),false);
+  assert.equal(calls.some((call)=>call.host==='api.groq.com'),true);
 });
 
 test('Groq verification accepts valid checks returned in a different order', async () => {
@@ -917,7 +923,7 @@ test('an arithmetic verification failure is corrected or replaced one slot at a 
     for(const prompt of [repair,replacement]){
       assert.equal(promptPlan(prompt).length,1);
     }
-    assert.equal(prompts.filter(isGenerationPrompt).length,3);
+    assert.equal(prompts.filter(isGenerationPrompt).length,1);
   });
 
   await t.test('incorrect arithmetic answer remains rejected after correction and replacement',async()=>{
@@ -1193,4 +1199,111 @@ test('remaining Aptitude features stay wired and removed features have no UI ref
   assert.doesNotMatch(page,/Mock Tests|mock-test|Mock test|mock test|Formula Sheet|Open formula sheet/);
   assert.doesNotMatch(service,/AptitudeTestType|AptitudeMode|test_type/);
   assert.doesNotMatch(service,/GEMINI_API_KEY|GROQ_API_KEY|NVIDIA_API_KEY|NVIDIA_MODEL/);
+});
+
+test('shared NVIDIA alias and numbered Groq fallback handle a token authentication error', async () => {
+  const calls = installAptitudeStartStubs({ candidates: [], nvidiaOnly: true, nvidiaStatus: 401, nvidiaError: 'invalid token' });
+  delete process.env.NVIDIA_API_KEY;
+  process.env.NVIDIA_API = 'test-nvidia-key';
+  process.env.GROQ_API_KEY_02 = 'test-groq-key';
+  assert.equal((await startRequest(['number-system'], 'easy', 5)).status, 200);
+  assert.equal(calls.filter(c => c.host === 'integrate.api.nvidia.com').length, 1);
+  assert.ok(calls.some(c => c.host === 'api.groq.com'));
+});
+
+test('direct arithmetic rejects wrong or equivalent multiple answers even if a reviewer approves', () => {
+  assert.ok(arithmeticMismatch({question:'What is 25% of 240?',options:['50','60','80','40'],correctOption:0}));
+  assert.ok(arithmeticMismatch({question:'What is 1 / 2?',options:['0.5','1/2','2','4'],correctOption:0}));
+  assert.equal(arithmeticMismatch({question:'What is 6 * 8?',options:['48','60','80','40'],correctOption:0}),false);
+});
+
+test('five eligible mixed bank questions bypass providers in all modes, restore never generates', async () => {
+  for (const practiceMode of ['practice','learning','timed']) {
+    const candidates = [
+      'How many positive divisors does 72 have?', 'Find the least common multiple of 7 and 2.',
+      'Which integer is the square root of 256?', 'Compute the remainder when 119 is divided by 101.',
+      'What is the next even number after 10?',
+    ].map((question,i) => ({...makeCandidate(i,'number-system',i < 3 ? 'easy' : 'medium'),question}));
+    const calls = installAptitudeStartStubs({candidates});
+    const send = (restoreOnly:boolean) => startAttempt(new Request('http://localhost:5174/api/aptitude/generate',{
+      method:'POST',headers:{Authorization:'Bearer test-user-token','Content-Type':'application/json'},
+      body:JSON.stringify({requestId:crypto.randomUUID(),practiceMode,topicIds:['number-system'],difficulty:'mixed',
+        questionCount:5,durationSeconds:practiceMode==='timed'?600:0,restoreOnly}),
+    }));
+    const response = await send(false);
+    const body = await response.json();
+    assert.equal(response.status,200,JSON.stringify(body));
+    assert.equal(body.practiceMode,practiceMode);
+    assert.equal(body.questions.length,5);
+    assert.doesNotMatch(JSON.stringify(body),/correctOption|explanation/);
+    candidates.length=0;
+    assert.equal(await (await send(true)).json(),null);
+    assert.equal(calls.filter(c=>c.path.includes('start_aptitude_attempt_with_questions')).length,1);
+    assert.ok(calls.every(c=>c.host==='aptitude-test.supabase.co'));
+  }
+});
+
+test('without app keys the authenticated Edge handler rechecks ownership and starts exactly once', async () => {
+  const calls = installAptitudeStartStubs({candidates:[],nvidiaOnly:true});
+  delete process.env.NVIDIA_API_KEY;
+  delete process.env.NVIDIA_API;
+  delete process.env.GROQ_API_KEY_02;
+  const stub = globalThis.fetch;
+  let forwarded = 0;
+  globalThis.fetch = async (input,init) => {
+    if (String(input) !== 'https://aptitude-test.supabase.co/functions/v1/aptitude-generate') return stub(input,init);
+    forwarded++;
+    const request = new Request(input,init);
+    assert.equal(request.headers.get('authorization'),'Bearer test-user-token');
+    assert.doesNotMatch(await request.clone().text(),/key|prompt|correctOption/i);
+    process.env.NVIDIA_API='test-nvidia-key';
+    return handleStart(request,false);
+  };
+  const response = await startRequest(['number-system'],'easy',5);
+  assert.equal(response.status,200);
+  assert.equal((await response.json()).questions.length,5);
+  assert.equal(forwarded,1);
+  assert.equal(calls.filter(c=>c.path.endsWith('get_aptitude_question_candidates')).length,1);
+  assert.equal(calls.filter(c=>c.path.endsWith('start_aptitude_attempt_with_questions')).length,1);
+});
+
+test('Aptitude manager rotates aliases, honors Retry-After, recovers, and discovers registered chat adapters', async t => {
+  t.mock.timers.enable({apis:['Date'],now:100000});
+  const env={NVIDIA_API:'alpha',NVIDIA_API_2:'beta',NVIDIA_API_KEY3:'gamma',SERPAPI_API_KEY:'excluded'};
+  resetProviderHealth();
+  assert.deepEqual(providers(false,env).map(x=>x.key),['alpha','beta','gamma']);
+  assert.equal(providers(false,env)[0].key,'beta');
+  penalize('beta',429,'7200',true);
+  t.mock.timers.tick(7199000);
+  assert.equal(providers(false,env).length,2);
+  t.mock.timers.tick(1100);
+  assert.equal(providers(false,env).length,3);
+  assert.equal(providers(true,env).length,0);
+  adapters.TESTCHAT={wire:'chat',model:'test',endpoint:'https://example.invalid'};
+  try {
+    assert.deepEqual(providers(false,{TESTCHAT_API_KEY:'test'}).map(c=>c.provider),['TESTCHAT']);
+  } finally { delete adapters.TESTCHAT; }
+});
+
+test('concurrent identical starts share the missing-slot batch, while a new request gets fresh questions',async()=>{
+  const calls=installAptitudeStartStubs({candidates:[makeCandidate(1,'number-system','easy')]});
+  const id=crypto.randomUUID();
+  const start=()=>startRequest(['number-system'],'easy',5,id);
+  const responses=await Promise.all([start(),start()]);
+  assert.ok(responses.every(r=>r.ok));
+  const generations=()=>calls.filter(c=>c.host==='integrate.api.nvidia.com'&&isGenerationPrompt(providerPrompt(c)));
+  assert.equal(generations().length,1);
+  assert.equal(promptPlan(providerPrompt(generations()[0])).length,4);
+  assert.equal(calls.filter(c=>c.path==='/auth/v1/user').length,2);
+  assert.match(responses[0].headers.get('server-timing')||'',/persistence/);
+  assert.ok((await startRequest(['number-system'],'easy',5)).ok);
+  assert.equal(generations().length,2);
+});
+
+test('a rate limit during repair prevents further calls on that key',async()=>{
+  const calls=installAptitudeStartStubs({candidates:[],arithmeticScenario:'repair-passes',
+    nvidiaStatuses:[undefined,undefined,429]});
+  await startRequest(['percentages'],'easy',5);
+  assert.equal(calls.filter(c=>c.host==='integrate.api.nvidia.com').length,3);
+  assert.ok(calls.some(c=>c.host==='generativelanguage.googleapis.com'));
 });

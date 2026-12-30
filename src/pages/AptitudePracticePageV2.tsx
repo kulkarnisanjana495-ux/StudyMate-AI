@@ -1,3 +1,4 @@
+import { AptitudeFormulaSheet } from '../components/AptitudeFormulaSheet';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowLeft, ArrowRight, Bookmark, BookOpen, Check, Clock3, ExternalLink, GraduationCap, Lightbulb, ListChecks, Star, Trophy } from 'lucide-react';
 import { BackButton } from '../components/BackButton';
@@ -7,7 +8,7 @@ import { APTITUDE_RESOURCE_BY_TOPIC } from '../data/aptitudeResources';
 import { secondsRemaining } from '../services/aptitude/session';
 import {
   getAptitudeAttempt, getDailyAptitudeChallenge, listAptitudeAttempts, listAptitudeBookmarks,
-  listAptitudeMistakes, revealAptitudeAnswer, saveAptitudeResponse, startAptitudeAttempt,
+  listAptitudeMistakes, revealAptitudeAnswer, saveAptitudeResponse, startAptitudeAttempt, restoreAptitudeStart,
   submitAptitudeAttempt, submitDailyAptitudeChallenge, toggleAptitudeBookmark,
   type AptitudeAttempt, type AptitudeDifficulty, type AptitudePracticeMode, type AptitudeQuestion,
   type AptitudeResponse,
@@ -44,6 +45,13 @@ export const AptitudePracticePage:React.FC=()=>{
   const [dailyChoice,setDailyChoice]=useState<number|null>(null);
   const [dailyResult,setDailyResult]=useState<Record<string,unknown>|null>(null);
   const [loading,setLoading]=useState(false);
+  const [startStatus,setStartStatus]=useState('');
+  const renderStarted=useRef<number|null>(null);
+  useEffect(()=>{
+    if(!attempt||renderStarted.current===null)return;
+    globalThis.performance.measure('aptitude-response-render',{start:renderStarted.current});
+    renderStarted.current=null;
+  },[attempt]);
   const [historyLoading,setHistoryLoading]=useState(true);
   const [error,setError]=useState('');
   const [saveError,setSaveError]=useState('');
@@ -74,7 +82,7 @@ export const AptitudePracticePage:React.FC=()=>{
       const pending=sessionStorage.getItem(pendingStartKey);
       try{
         if(activeId){const restored=await getAptitudeAttempt(activeId);applyAttempt(restored);}
-        else if(pending){const request=JSON.parse(pending) as Parameters<typeof startAptitudeAttempt>[0];const restored=await startAptitudeAttempt(request);sessionStorage.removeItem(pendingStartKey);applyAttempt(restored);}
+        else if(pending){const request=JSON.parse(pending) as Parameters<typeof startAptitudeAttempt>[0];const restored=await restoreAptitudeStart(request);sessionStorage.removeItem(pendingStartKey);if(restored)applyAttempt(restored);}
       }catch(e){setError(e instanceof Error?e.message:'Could not restore your active attempt.');}
     };
     void resume();
@@ -136,10 +144,12 @@ export const AptitudePracticePage:React.FC=()=>{
     setLoading(true);setError('');pendingWriteError.current=null;timeSpentByQuestion.current={};
     try{
       sessionStorage.setItem(pendingStartKey,JSON.stringify(request));
-      const created=await startAptitudeAttempt(request);
+      setStartStatus('Checking your session...');
+      const created=await startAptitudeAttempt(request,setStartStatus);
+      renderStarted.current=globalThis.performance.now();
       sessionStorage.removeItem(pendingStartKey);applyAttempt(created);
     }catch(e){setError(e instanceof Error?e.message:'Could not start the selected question set.');}
-    finally{setLoading(false);beginLock.current=false;}
+    finally{setStartStatus('');setLoading(false);beginLock.current=false;}
   };
 
   const finish=async()=>{
@@ -213,7 +223,7 @@ export const AptitudePracticePage:React.FC=()=>{
 
   const learn=()=> <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(230px,.75fr)_minmax(0,1.6fr)]">
     <div className="min-w-0 space-y-3"><h2 className="text-sm font-bold uppercase tracking-wide text-slate-500">Categories</h2>{APTITUDE_CATEGORIES.map((item)=><button key={item.id} type="button" onClick={()=>{setCategoryId(item.id);setTopicId(item.topics[0].id);}} className={'w-full rounded-xl border p-4 text-left '+(categoryId===item.id?'border-indigo-300 bg-indigo-50':'border-slate-200 bg-white hover:border-slate-300')}><span className="flex justify-between gap-2"><strong className="min-w-0 break-words text-sm text-slate-900">{item.name}</strong><span className="shrink-0 text-xs text-slate-500">{item.topics.length} topics</span></span><span className="mt-1 block text-xs text-slate-500">{item.description}</span></button>)}<div className={cardClass+' min-w-0'}><h3 className="font-bold">Topics</h3><div className="mt-3 max-h-[420px] space-y-2 overflow-y-auto overflow-x-hidden pr-1">{currentCategory.topics.map((item)=>{const resources=APTITUDE_RESOURCE_BY_TOPIC.get(item.id)??[];return <div key={item.id} className={'grid min-w-0 gap-2 rounded-xl border border-slate-100 p-3 '+(topicId===item.id?'bg-indigo-50':'bg-white hover:bg-slate-50')}><button type="button" onClick={()=>setTopicId(item.id)} aria-current={topicId===item.id?'true':undefined} className={'block w-full min-w-0 break-words rounded-lg py-1 text-left text-sm '+(topicId===item.id?'font-semibold text-indigo-900':'text-slate-700')}>{item.name}</button>{resources[0]&&<a href={resources[0].url} target="_blank" rel="noopener noreferrer" aria-label={'Learn '+item.name+' at '+resources[0].name} className="inline-flex w-fit max-w-full items-center rounded-md border border-indigo-200 px-2.5 py-1.5 text-left text-xs font-semibold text-indigo-700 [overflow-wrap:anywhere] hover:bg-indigo-50">Learn at <span className="ml-1 text-slate-500">{resources[0].name}</span></a>}</div>})}</div></div></div>
-    {currentTopic&&<article className={cardClass+' space-y-5'}><div><p className="text-xs font-bold uppercase text-indigo-700">{currentTopic.categoryName}</p><h2 className="text-2xl font-extrabold">{currentTopic.name}</h2><p className="mt-2 text-sm leading-6 text-slate-600">{currentTopic.introduction}</p></div><section><h3 className="font-bold">Core concepts</h3><p className="mt-1 text-sm leading-6 text-slate-700">{currentTopic.concepts}</p></section><section><h3 className="font-bold">Important rules and formulas</h3><p className="mt-1 rounded-lg bg-indigo-50 px-3 py-2 font-mono text-sm">{currentTopic.formulas}</p></section><section><h3 className="font-bold">Problem-solving method</h3><p className="mt-1 text-sm leading-6">{currentTopic.methods}</p><p className="mt-2 text-sm"><strong>Shortcut:</strong> {currentTopic.shortcut}</p></section><section className="rounded-xl bg-slate-50 p-4"><h3 className="font-bold">Worked example</h3><p className="mt-2 text-sm font-semibold">{currentTopic.examplePrompt}</p><ol className="mt-2 list-decimal space-y-1 pl-5 text-sm">{currentTopic.exampleSteps.map((step,index)=><li key={index}>{step}</li>)}</ol>{currentTopic.exampleAnswer&&<p className="mt-2 text-sm font-bold text-indigo-800">Answer: {currentTopic.exampleAnswer}</p>}</section><section className="grid gap-3 sm:grid-cols-2"><div><h3 className="font-bold">Common mistake</h3><p className="mt-1 text-sm">{currentTopic.commonMistakes}</p></div><div><h3 className="font-bold">Placement tip</h3><p className="mt-1 text-sm">{currentTopic.placementTip}</p></div></section>
+    {currentTopic&&<article className={cardClass+' min-w-0 space-y-5 text-slate-900'+(currentTopic.categoryId==='quantitative'?' dark:bg-slate-900 dark:text-slate-100 dark:border-slate-700':'')}><div><p className="text-xs font-bold uppercase text-indigo-600 dark:text-indigo-400">{currentTopic.categoryName}</p><h2 className="text-2xl font-extrabold">{currentTopic.name}</h2></div>{currentTopic.categoryId==='quantitative'?<AptitudeFormulaSheet topicId={currentTopic.id}/>:<><div><p className="mt-2 text-sm leading-6 text-slate-600">{currentTopic.introduction}</p></div><section><h3 className="font-bold">Core concepts</h3><p className="mt-1 text-sm leading-6 text-slate-700">{currentTopic.concepts}</p></section><section><h3 className="font-bold">Important rules and formulas</h3><p className="mt-1 rounded-lg bg-indigo-50 px-3 py-2 font-mono text-sm">{currentTopic.formulas}</p></section><section><h3 className="font-bold">Problem-solving method</h3><p className="mt-1 text-sm leading-6">{currentTopic.methods}</p><p className="mt-2 text-sm"><strong>Shortcut:</strong> {currentTopic.shortcut}</p></section><section className="rounded-xl bg-slate-50 p-4"><h3 className="font-bold">Worked example</h3><p className="mt-2 text-sm font-semibold">{currentTopic.examplePrompt}</p><ol className="mt-2 list-decimal space-y-1 pl-5 text-sm">{currentTopic.exampleSteps.map((step,index)=><li key={index}>{step}</li>)}</ol>{currentTopic.exampleAnswer&&<p className="mt-2 text-sm font-bold text-indigo-800">Answer: {currentTopic.exampleAnswer}</p>}</section><section className="grid gap-3 sm:grid-cols-2"><div><h3 className="font-bold">Common mistake</h3><p className="mt-1 text-sm">{currentTopic.commonMistakes}</p></div><div><h3 className="font-bold">Placement tip</h3><p className="mt-1 text-sm">{currentTopic.placementTip}</p></div></section></>}
       {(APTITUDE_RESOURCE_BY_TOPIC.get(currentTopic.id)??[]).length>0&&<section aria-label={'Learning resources for '+currentTopic.name} className="rounded-xl border border-indigo-100 bg-indigo-50 p-4"><h3 className="font-bold text-indigo-950">Learn this topic</h3><ul className="mt-3 space-y-2">{APTITUDE_RESOURCE_BY_TOPIC.get(currentTopic.id)!.map((resource)=><li key={resource.url} className="flex flex-wrap items-baseline justify-between gap-2"><a href={resource.url} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-indigo-800 underline decoration-indigo-300 underline-offset-2 hover:text-indigo-950">{resource.name}<ExternalLink className="ml-1 inline h-3.5 w-3.5" aria-hidden="true"/></a><span className="text-xs text-slate-600">{resource.description}</span></li>)}</ul></section>}
       <div className="flex justify-end border-t border-slate-100 pt-4"><Button variant="outline" onClick={()=>setSection('practice')}>Practice this topic</Button></div></article>}
   </div>;
@@ -232,6 +242,7 @@ export const AptitudePracticePage:React.FC=()=>{
       </div>
       {practiceMode==='timed'&&<div className="flex flex-wrap items-center gap-3 rounded-xl bg-slate-50 p-4"><label className="space-y-1"><span className="block text-xs font-semibold">Practice duration</span><select className={inputClass} value={durationMinutes} onChange={(e)=>setDurationMinutes(e.target.value)}>{[10,15,20,30,45,60,90,120].map((value)=><option key={value} value={value}>{value} minutes</option>)}</select></label><span className="text-xs text-slate-500">The server checks the deadline when answers are saved and the practice is submitted.</span></div>}
       {error&&<p role="alert" className="text-sm text-rose-700">{error}</p>}
+      {startStatus&&<p role="status" className="text-sm font-medium text-indigo-700 dark:text-indigo-300">{startStatus}</p>}
       <div className="flex flex-wrap justify-between gap-3"><Button variant="outline" onClick={()=>setSection('learn')} leftIcon={<BookOpen className="h-4 w-4"/>}>Browse guides</Button><Button isLoading={loading} disabled={loading} onClick={()=>void begin()} leftIcon={<ListChecks className="h-4 w-4"/>}>Start 5-question practice</Button></div>
     </section>;
   };

@@ -1,3 +1,4 @@
+import { storedDiagramRequested } from '../../supabase/functions/_shared/aiTutorVisuals.ts';
 export interface MarksAllocationItem {
   point: string;
   marks: number;
@@ -747,7 +748,7 @@ export function extractFigureNumbers(text: string): string[] {
 
 export function isDiagramRelatedQuestion(question: string): boolean {
   if(/\b(?:without|no|omit|skip)\s+(?:a\s+|the\s+|any\s+)?(?:diagram|drawing|illustration|figure|graph|image)s?\b|\btext[- ]only\b/i.test(question))return false;
-  return /\b(diagrams?|draw|illustrat(?:e|ion)|flow\s?chart|schematic|charts?|figures?|fig\.?\s*\d+(?:[.-]\d+)*|visual|plot|sketch|show\s+(?:(?:the|its|this)\s+)?(?:structure|architecture|graph)|structure\s+of\s+(?:the\s+)?circuit|(?:with|using)\s+(?:a\s+|the\s+)?graph)\b/i.test(question);
+  return storedDiagramRequested(question) || /\b(diagrams?|draw|illustrat(?:e|ion)|flow\s?chart|schematic|charts?|figures?|fig\.?\s*\d+(?:[.-]\d+)*|visual|plot|sketch|show\s+(?:(?:the|its|this)\s+)?(?:structure|architecture|graph)|structure\s+of\s+(?:the\s+)?circuit|(?:with|using)\s+(?:a\s+|the\s+)?graph)\b/i.test(question);
 }
 
 /** Normalized image coordinates: left, top, right, bottom (0–1000). */

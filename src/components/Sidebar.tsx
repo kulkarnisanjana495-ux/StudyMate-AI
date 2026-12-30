@@ -85,12 +85,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
         { name: 'Aptitude Practice', icon: Briefcase, path: '/modules/aptitude' },
       ],
     },
-    {
-      title: 'PERFORMANCE',
-      items: [
-        { name: 'Progress & Analytics', icon: TrendingUp, path: '/modules/analytics' },
-      ],
-    },
+
   ];
 
   const displayName = profile?.name || user?.user_metadata?.name || user?.email?.split('@')[0] || 'Student';

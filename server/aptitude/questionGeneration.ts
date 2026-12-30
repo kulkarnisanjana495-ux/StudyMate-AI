@@ -1,3 +1,5 @@
+import { interactive, measure, record, requestBudget } from './startTiming.ts';
+import { adapters, providers as providerSlots, containsCredential, safeModel, penalize } from '../pdfLearning/providers.ts';
 import { randomUUID } from 'node:crypto';
 import { GoogleGenAI, Type } from '@google/genai';
 import { APTITUDE_TOPIC_BY_ID } from '../../src/data/aptitudeSyllabus.ts';
@@ -29,7 +31,7 @@ export interface QuestionSelection {
   generationPlan: PlannedQuestion[];
 }
 type GenerationStage = 'generation' | 'verification' | 'repair' | 'repair_verification' | 'replacement' | 'replacement_verification';
-type AIProvider = 'Gemini' | 'Groq' | 'NVIDIA';
+type AIProvider = string;
 interface ProviderCredential { provider: AIProvider; key: string }
 export class AptitudeGenerationError extends Error {
   constructor(
@@ -47,9 +49,14 @@ const GROQ_MODEL = 'openai/gpt-oss-20b';
 const NVIDIA_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
 const NVIDIA_ENDPOINT = 'https://integrate.api.nvidia.com/v1/chat/completions';
 const MAX_TOKENS = 8192;
-const NVIDIA_BATCH_SIZE = 2;
+const NVIDIA_BATCH_SIZE = 5;
 const NVIDIA_MAX_OUTPUT_TOKENS = 8192;
 const RETRY_DELAYS_MS = [300, 900] as const;
+function trackFailure(key:string,response:Response){
+  if([401,403,429].includes(response.status)||response.status>=500) {
+    penalize(key,response.status,response.headers.get('retry-after'),true);
+  }
+}
 const generationTokenBudget = (questionCount: number) => Math.min(MAX_TOKENS, Math.max(700, questionCount * 400));
 const nvidiaGenerationTokenBudget = (questionCount: number) => Math.min(NVIDIA_MAX_OUTPUT_TOKENS, questionCount * 512);
 const verificationTokenBudget = (questionCount: number) => Math.min(MAX_TOKENS, Math.max(350, questionCount * 180));
@@ -304,6 +311,26 @@ export function isDuplicateQuestion(question: string, previousQuestions: string[
   });
 }
 
+function numericOption(text: string): number | undefined {
+  const match = /^([+-]?\d+(?:\.\d+)?)(?:\s*\/\s*(\d+))?$/.exec(text.trim());
+  if (!match || match[2] === '0') return;
+  const value = Number(match[1]) / Number(match[2] ?? 1);
+  if (Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER) return value;
+}
+
+// Apply exact checks only to self-contained arithmetic prompts with numeric choices.
+export function arithmeticMismatch(item: Pick<GeneratedQuestion, 'question' | 'options' | 'correctOption'>) {
+  const parts = /^(?:what is |calculate |evaluate |find )?(\d{1,7})\s*(% of|[+*\u00d7\u00f7\u2212/-])\s*(\d{1,7})\s*[?.]?$/i.exec(item.question.trim());
+  if (!parts) return false;
+  const a = Number(parts[1]), b = Number(parts[3]);
+  const op = parts[2].toLowerCase();
+  const expected = op === '% of' ? a*b/100 : op === '+' ? a+b : /[-\u2212]/.test(op) ? a-b :
+    /[*\u00d7]/.test(op) ? a*b : a/b;
+  const choices = item.options.map(numericOption);
+  if (choices.includes(undefined)) return false;
+  return choices[item.correctOption] !== expected || choices.filter(n => n === expected).length !== 1;
+}
+
 function validateQuestionDrafts(
   value: unknown,
   config: GenerationConfig,
@@ -328,7 +355,7 @@ function validateQuestionDrafts(
       if (typeof q.question !== 'string' || q.question.trim().length < 8 || q.question.length > 2000) throw new AptitudeGenerationError(502, 'The AI provider returned an invalid question statement. Please retry.', 'invalid_structure');
       if (!Array.isArray(q.options) || q.options.length !== 4 || q.options.some((option) => typeof option !== 'string' || !option.trim() || option.length > 300)) throw new AptitudeGenerationError(502, 'The AI provider returned invalid answer options. Please retry.', 'invalid_structure');
       const options = q.options as string[];
-      if (new Set(options.map((option) => option.trim().toLocaleLowerCase())).size !== 4) throw new AptitudeGenerationError(502, 'The AI provider returned duplicate answer options. Please retry.', 'invalid_structure');
+      if (new Set(options.map((option) => numericOption(option) ?? option.trim().toLocaleLowerCase())).size !== 4) throw new AptitudeGenerationError(502, 'The AI provider returned duplicate answer options. Please retry.', 'invalid_structure');
       if (!Number.isInteger(q.correctOption) || Number(q.correctOption) < 0 || Number(q.correctOption) > 3) throw new AptitudeGenerationError(502, 'The AI provider returned an invalid answer key. Please retry.', 'invalid_structure');
       if (typeof q.explanation !== 'string' || q.explanation.trim().length < 30 || q.explanation.length > 1500) throw new AptitudeGenerationError(502, 'The AI provider returned an invalid explanation. Please retry.', 'invalid_structure');
       if (typeof q.hint !== 'string' || q.hint.trim().length < 5 || q.hint.length > 500) throw new AptitudeGenerationError(502, 'The AI provider returned an invalid hint. Please retry.', 'invalid_structure');
@@ -383,8 +410,8 @@ const groqVerificationSchema = {
 };
 
 function verificationPrompt(questions: GeneratedQuestion[]): string {
-  const verificationItems = questions.map(({ id, question, options, explanation }) => ({ id, question, options, explanation }));
-  return 'Independently solve every aptitude question using only its question and four options. Do not trust a hidden answer key (none is provided). Return exactly one check for each id, in any order, with the index of the mathematically/logically correct option, answerIsCorrect=true only if the question has exactly one defensible correct choice, explanationIsConsistent=true only if the explanation supports that choice, and a concise reason for any failed check. If uncertain, mark false. Items: ' + JSON.stringify(verificationItems);
+  const verificationItems = questions.map(({ id, question, options, explanation, topicId, difficulty }) => ({ id, question, options, explanation, topicId, difficulty }));
+  return 'Independently solve every aptitude question using only its question and four options. Do not trust a hidden answer key (none is provided). Return exactly one check for each id, in any order, with the index of the mathematically/logically correct option, answerIsCorrect=true only if the question has exactly one defensible correct choice and matches the specified topic and difficulty, explanationIsConsistent=true only if the explanation shows the steps supporting that choice, and a concise reason for any failed check. If uncertain, mark false. Items: ' + JSON.stringify(verificationItems);
 }
 
 function errorStatus(error: unknown): number | null {
@@ -416,11 +443,13 @@ function safeFailureDetails(error: unknown): string {
   return `${safeFailure(error)}${status ? ` (HTTP ${status})` : ''}`;
 }
 function providerModel(provider: AIProvider): string {
-  if (provider === 'Gemini') return MODEL;
-  if (provider === 'Groq') return GROQ_MODEL;
-  return process.env.NVIDIA_MODEL?.trim() || NVIDIA_MODEL;
+  if(!['NVIDIA','Gemini','Groq'].includes(provider)) return adapters[provider].model;
+  const override = process.env[provider.toUpperCase() + '_MODEL']?.trim();
+  if (override && safeModel(override) === override) return override;
+  return provider === 'Gemini' ? MODEL : provider === 'Groq' ? GROQ_MODEL : NVIDIA_MODEL;
 }
 function safeProviderDiagnostic(value: unknown): string {
+  if (typeof value === 'string' && containsCredential(value)) return '[REDACTED]';
   if (typeof value !== 'string') return '';
   return value
     .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
@@ -430,6 +459,7 @@ function safeProviderDiagnostic(value: unknown): string {
     .slice(0, 240);
 }
 function classifyNvidiaTokenLimit(status: number, message: string): 'input_limit' | 'output_limit' | 'token_limit' | undefined {
+  if (![400, 413, 422].includes(status)) return undefined;
   if (status === 413 || /(?:input|prompt|context).{0,40}(?:too long|too large|token|length|limit|window|exceed)|(?:maximum|max).{0,30}(?:context|prompt|input)/i.test(message)) {
     return 'input_limit';
   }
@@ -474,7 +504,10 @@ async function geminiJson(
 ): Promise<unknown> {
   const rateLimitInfo: { retryAfter: string | null; headers: Record<string, string> } = { retryAfter: null, headers: {} };
   const captureRateLimitHeaders: typeof fetch = async (input, init) => {
-    const response = await fetch(input, init);
+    const limit=AbortSignal.timeout(requestBudget());
+    const signal=init?.signal?AbortSignal.any([limit,init.signal]):limit;
+    const response = await fetch(input, {...init,signal,redirect:'error'});
+    trackFailure(apiKey,response);
     if (response.status === 429) {
       rateLimitInfo.retryAfter = response.headers.get('retry-after')?.slice(0, 80) || null;
       for (const name of ['x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset']) {
@@ -488,7 +521,7 @@ async function geminiJson(
   const ai = new GoogleGenAI({
     apiKey,
     httpOptions: {
-      timeout: 30_000,
+      timeout: requestBudget(),
       retryOptions: { attempts: 1 },
       fetch: captureRateLimitHeaders,
     },
@@ -497,7 +530,7 @@ async function geminiJson(
   for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
     try {
       response = await ai.models.generateContent({
-        model: MODEL, contents: prompt,
+        model: providerModel('Gemini'), contents: prompt,
         config: { responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: tokens },
       });
       break;
@@ -505,7 +538,7 @@ async function geminiJson(
       const message = error instanceof Error ? error.message : '';
       if (errorStatus(error) === 429) {
         console.warn('[aptitude] Gemini rate limited; falling back without retry', {
-          provider: 'Gemini', model: MODEL, stage, requestedBatchSize,
+          provider: 'Gemini', model: providerModel('Gemini'), stage, requestedBatchSize,
           outputTokenLimit: tokens, retryAfter: rateLimitInfo.retryAfter,
           rateLimitHeaders: rateLimitInfo.headers,
           providerError: safeProviderDiagnostic(message),
@@ -515,9 +548,9 @@ async function geminiJson(
       if (/context.{0,30}(?:limit|length|window)|(?:input|prompt|request).{0,30}(?:too long|too large)|too many tokens/i.test(message)) {
         throw new AptitudeGenerationError(502, 'The AI request exceeded its token limit. Retrying with a smaller question batch.', 'output_limit', stage);
       }
-      if (attempt === RETRY_DELAYS_MS.length || !isTransientGeminiError(error)) {
+      if (interactive() || attempt === RETRY_DELAYS_MS.length || !isTransientGeminiError(error)) {
         console.error('[aptitude] Gemini request failed', {
-          provider: 'Gemini', model: MODEL, stage, requestedBatchSize,
+          provider: 'Gemini', model: providerModel('Gemini'), stage, requestedBatchSize,
           outputTokenLimit: tokens, httpStatus: errorStatus(error),
           attempts: attempt + 1, reason: safeFailure(error),
           providerError: safeProviderDiagnostic(message),
@@ -525,7 +558,7 @@ async function geminiJson(
         throw error;
       }
       console.warn('[aptitude] Retrying transient Gemini request', {
-        provider: 'Gemini', model: MODEL, stage, requestedBatchSize,
+        provider: 'Gemini', model: providerModel('Gemini'), stage, requestedBatchSize,
         outputTokenLimit: tokens, httpStatus: errorStatus(error),
         retry: attempt + 1, maxRetries: RETRY_DELAYS_MS.length,
         providerError: safeProviderDiagnostic(message),
@@ -551,13 +584,13 @@ async function groqJson(
   logProviderRequest('Groq', stage, prompt, requestedBatchSize, tokens);
   for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30_000);
+    const timer = setTimeout(() => controller.abort(), requestBudget());
     try {
       const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST', signal: controller.signal,
+        method: 'POST', redirect:'error', signal: controller.signal,
         headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: GROQ_MODEL, reasoning_effort: 'low', max_completion_tokens: Math.min(MAX_TOKENS, tokens),
+          model: providerModel('Groq'), ...(providerModel('Groq') === GROQ_MODEL ? { reasoning_effort: 'low' } : {}), max_completion_tokens: Math.min(MAX_TOKENS, tokens),
           messages: [
             { role: 'system', content: 'Return only one JSON object conforming exactly to the requested schema. Follow every question/topic/difficulty requirement. Never add text or Markdown outside JSON.' },
             { role: 'user', content: prompt },
@@ -565,6 +598,7 @@ async function groqJson(
           response_format: { type: 'json_schema', json_schema: { name: 'aptitude_response', strict: true, schema } },
         }),
       });
+      trackFailure(apiKey,response);
       const responseBody = await response.text().catch(() => '');
       type GroqResponsePayload = {
         choices?: Array<{ finish_reason?: string; message?: { content?: unknown } }>;
@@ -578,7 +612,7 @@ async function groqJson(
       if (!response.ok) {
         const providerMessage = safeProviderDiagnostic(payload?.error?.message || responseBody);
         console.error('[aptitude] Groq provider returned an HTTP error', {
-          provider: 'Groq', model: GROQ_MODEL, stage, requestedBatchSize,
+          provider: 'Groq', model: providerModel('Groq'), stage, requestedBatchSize,
           outputTokenLimit: tokens, httpStatus: response.status,
           providerCode: safeProviderDiagnostic(payload?.error?.code),
           providerType: safeProviderDiagnostic(payload?.error?.type),
@@ -586,7 +620,7 @@ async function groqJson(
           providerMessage,
           retryAfter: response.headers.get('retry-after')?.slice(0, 80) || null,
         });
-        if (response.status === 413 || /context.{0,30}(?:limit|length|window)|(?:input|prompt|request).{0,30}(?:too long|too large)|too many tokens/i.test(providerMessage)) {
+        if (response.status === 413 || (response.status === 400 && /context.{0,30}(?:limit|length|window)|(?:input|prompt|request).{0,30}(?:too long|too large)|too many tokens/i.test(providerMessage))) {
           throw new AptitudeGenerationError(502, 'The AI request exceeded its token limit. Retrying with a smaller question batch.', 'output_limit', stage);
         }
         throw new AptitudeGenerationError(response.status,
@@ -603,9 +637,9 @@ async function groqJson(
       return parseJson(typeof text === 'string' ? text : undefined);
     } catch (error) {
       if (error instanceof AptitudeGenerationError && error.reason === 'output_limit') throw error;
-      if (attempt < RETRY_DELAYS_MS.length && isTransientProviderError(error)) {
+      if (!interactive() && !controller.signal.aborted && attempt < RETRY_DELAYS_MS.length && isTransientProviderError(error)) {
         console.warn('[aptitude] Retrying transient Groq request', {
-          provider: 'Groq', model: GROQ_MODEL, stage, requestedBatchSize,
+          provider: 'Groq', model: providerModel('Groq'), stage, requestedBatchSize,
           outputTokenLimit: tokens, httpStatus: errorStatus(error),
           retry: attempt + 1, maxRetries: RETRY_DELAYS_MS.length,
         });
@@ -613,7 +647,7 @@ async function groqJson(
         continue;
       }
       console.error('[aptitude] Groq request failed', {
-        provider: 'Groq', model: GROQ_MODEL, stage, requestedBatchSize,
+        provider: 'Groq', model: providerModel('Groq'), stage, requestedBatchSize,
         outputTokenLimit: tokens, httpStatus: errorStatus(error),
         attempts: attempt + 1, reason: safeFailure(error),
       });
@@ -636,10 +670,10 @@ async function nvidiaJson(
   logProviderRequest('NVIDIA', stage, prompt, requestedBatchSize, tokens, { reasoningBudget });
   for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30_000);
+    const timer = setTimeout(() => controller.abort(), requestBudget());
     try {
       const response = await fetch(NVIDIA_ENDPOINT, {
-        method: 'POST',
+        method: 'POST', redirect:'error',
         signal: controller.signal,
         headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -653,6 +687,7 @@ async function nvidiaJson(
           stream: false,
         }),
       });
+      trackFailure(apiKey,response);
       const responseBody = await response.text().catch(() => '');
       type NvidiaResponsePayload = {
         choices?: Array<{ finish_reason?: string; message?: { content?: unknown } }>;
@@ -725,7 +760,7 @@ async function nvidiaJson(
       }
     } catch (error) {
       if (error instanceof AptitudeGenerationError && ['input_limit', 'output_limit', 'token_limit', 'truncated_response'].includes(error.reason || '')) throw error;
-      if (attempt < RETRY_DELAYS_MS.length && isTransientProviderError(error)) {
+      if (!interactive() && !controller.signal.aborted && attempt < RETRY_DELAYS_MS.length && isTransientProviderError(error)) {
         console.warn('[aptitude] Retrying transient NVIDIA request', {
           provider: 'NVIDIA', model, stage, requestedBatchSize,
           outputTokenLimit: tokens, httpStatus: errorStatus(error),
@@ -751,13 +786,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function safeDiagnostic(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  return value
-    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
-    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED]')
-    .replace(/\b(?:gsk|sk)-[0-9A-Za-z_-]{12,}\b/gi, '[REDACTED]')
-    .replace(/[\r\n\t]+/g, ' ')
-    .slice(0, 200);
+  return safeProviderDiagnostic(value).slice(0, 200);
 }
 
 function logStageFailure(
@@ -797,6 +826,21 @@ function logVerificationFindings(
   }
 }
 
+// Only registry-owned HTTPS endpoints with a compatible wire format are eligible.
+async function registeredChat(provider:string,key:string,prompt:string,tokens:number) {
+  const adapter=adapters[provider];
+  if(!adapter || adapter.wire!=='chat' || !adapter.endpoint.startsWith('https://')) throw new Error('Incompatible provider');
+  const response=await fetch(adapter.endpoint,{
+    method:'POST',redirect:'error',signal:AbortSignal.timeout(requestBudget()),
+    headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
+    body:JSON.stringify({model:providerModel(provider),messages:[{role:'user',content:prompt}],
+      response_format:{type:'json_object'},max_tokens:tokens,stream:false}),
+  });
+  trackFailure(key,response);
+  if(!response.ok)throw new AptitudeGenerationError(response.status,'Question provider unavailable.');
+  return parseJson((await response.json())?.choices?.[0]?.message?.content);
+}
+
 async function generateDraftQuestions(
   provider: AIProvider,
   key: string,
@@ -816,13 +860,16 @@ async function generateDraftQuestions(
   let draft: unknown;
   let responseReceived = false;
   try {
-    draft = provider === 'Gemini'
-      ? await geminiJson(key, prompt, questionSchema, tokens, stage, config.questionCount)
+    draft = await measure('provider',provider === 'Gemini'
+      ? geminiJson(key, prompt, questionSchema, tokens, stage, config.questionCount)
       : provider === 'Groq'
-        ? await groqJson(key, prompt, groqQuestionSchema, tokens, stage, config.questionCount)
-        : await nvidiaJson(key, prompt, tokens, stage, config.questionCount);
+        ? groqJson(key, prompt, groqQuestionSchema, tokens, stage, config.questionCount)
+        : provider==='NVIDIA' ? nvidiaJson(key, prompt, tokens, stage, config.questionCount)
+        : registeredChat(provider,key,prompt,tokens));
     responseReceived = true;
+    const checking=performance.now();
     const validation = validateQuestionDrafts(draft, config, allowPartial);
+    record('validation',checking);
     console.info('[aptitude] Provider question response parsed', {
       provider, model: providerModel(provider), stage,
       requestedBatchSize: config.questionCount, providerReturnedCount: validation.responseCount,
@@ -877,11 +924,12 @@ async function verifyQuestionBatch(
   const reviewPrompt = verificationPrompt(questions);
   const reviewTokens = verificationTokenBudget(questions.length);
   try {
-    const review = provider === 'Gemini'
-      ? await geminiJson(key, reviewPrompt, verificationSchema, reviewTokens, stage, questions.length)
+    const review = await measure('verification',provider === 'Gemini'
+      ? geminiJson(key, reviewPrompt, verificationSchema, reviewTokens, stage, questions.length)
       : provider === 'Groq'
-        ? await groqJson(key, reviewPrompt, groqVerificationSchema, reviewTokens, stage, questions.length)
-        : await nvidiaJson(key, reviewPrompt, reviewTokens, stage, questions.length);
+        ? groqJson(key, reviewPrompt, groqVerificationSchema, reviewTokens, stage, questions.length)
+        : provider==='NVIDIA' ? nvidiaJson(key, reviewPrompt, reviewTokens, stage, questions.length)
+        : registeredChat(provider,key,reviewPrompt,reviewTokens));
     const checks = (review as { checks?: unknown })?.checks;
     if (!Array.isArray(checks)) {
       throw new AptitudeGenerationError(502, 'The independent verifier returned an invalid check set.', 'verification_failed', stage, 'invalid_check_set');
@@ -909,6 +957,7 @@ async function verifyQuestionBatch(
       else if (check.answerIsCorrect !== true) rule = 'answer_not_correct';
       else if (check.explanationIsConsistent !== true) rule = 'explanation_inconsistent';
       else if (typeof check.reason !== 'string') rule = 'missing_verifier_reason';
+      else if (arithmeticMismatch(question)) rule = 'arithmetic_mismatch';
       if (!rule) return [];
       return [{
         question,
@@ -940,6 +989,18 @@ async function verifyQuestions(
   questions: GeneratedQuestion[],
   stage: GenerationStage,
 ): Promise<VerificationFinding[]> {
+  // Skip model review only for elementary calculations whose entire derivation
+  // and unique answer are independently reproducible, including the units.
+  questions=questions.filter(q=>{
+    if(q.difficulty!=='easy'||q.topicId!=='percentages')return true;
+    const m=/^What is (\d{1,3})% of (\d{1,6})\?$/i.exec(q.question);
+    if(!m||!q.options.every(o=>numericOption(o)!==undefined)||arithmeticMismatch(q))return true;
+    const expected=Number(m[1])*Number(m[2])/100;
+    if(!Number.isInteger(expected))return true;
+    q.explanation='Divide '+m[1]+' by 100 to convert the percentage, then multiply by '+m[2]+': '+m[1]+' / 100 x '+m[2]+' = '+expected+'.';
+    q.hint='Convert the percentage to a fraction with denominator 100.';
+    return false;
+  });
   const batchSize = 5;
   const batches: GeneratedQuestion[][] = [];
   for (let start = 0; start < questions.length; start += batchSize) {
@@ -1030,7 +1091,7 @@ async function generateAndVerify(
       )).map(({ question }) => question);
     } catch (error) {
       logStageFailure(provider, 'repair', error, stats, findings.map((finding) => finding.question.id));
-      if (!(error instanceof AptitudeGenerationError)) throw error;
+      if (!(error instanceof AptitudeGenerationError) || !error.reason) throw error;
     }
 
     const replacementTargets: Array<{ finding: VerificationFinding; slotIndex: number }> = [];
@@ -1080,7 +1141,7 @@ async function generateAndVerify(
           )).map(({ question }) => question);
         } catch (error) {
           logStageFailure(credential.provider, 'replacement', error, stats, targetFindings.map((finding) => finding.question.id));
-          if (!(error instanceof AptitudeGenerationError)) throw error;
+          if (!(error instanceof AptitudeGenerationError) || !error.reason) throw error;
           return;
         }
 
@@ -1089,7 +1150,7 @@ async function generateAndVerify(
           replacementFailures = await verifyQuestions(credential.provider, credential.key, replacements, 'replacement_verification');
         } catch (error) {
           logStageFailure(credential.provider, 'replacement_verification', error, stats, replacements.map((question) => question.id));
-          if (!(error instanceof AptitudeGenerationError)) throw error;
+          if (!(error instanceof AptitudeGenerationError) || !error.reason) throw error;
           return;
         }
         const failuresById = new Map(replacementFailures.map((finding) => [finding.question.id, finding]));
@@ -1151,18 +1212,18 @@ async function generateAndVerify(
 export async function generateAptitudeQuestions(config: GenerationConfig): Promise<{ questions: GeneratedQuestion[]; provider: AIProvider }> {
   buildContext(config);
   const plan = buildQuestionPlan(config);
-  const providers: ProviderCredential[] = [];
-  const geminiKey = process.env.GEMINI_API_KEY;
-  const groqKey = process.env.GROQ_API_KEY;
-  const nvidiaKey = process.env.NVIDIA_API_KEY;
-  if (nvidiaKey) providers.push({ provider: 'NVIDIA', key: nvidiaKey });
-  if (geminiKey) providers.push({ provider: 'Gemini', key: geminiKey });
-  if (groqKey) providers.push({ provider: 'Groq', key: groqKey });
+  const resolving=performance.now();
+  const providers:ProviderCredential[]=providerSlots(false).flatMap(slot=>{
+    const wire=adapters[slot.provider].wire;
+    const provider=slot.provider==='GEMINI'?'Gemini':slot.provider==='GROQ'?'Groq':slot.provider;
+    return wire==='chat'||provider==='Gemini'||provider==='Groq'?[{provider,key:slot.key}]:[];
+  }).sort((a,b)=>Number(b.provider==='NVIDIA')-Number(a.provider==='NVIDIA'));
+  record('credentials',resolving);
   if (!providers.length) {
-    throw new AptitudeGenerationError(503, 'AI question generation is not configured. Add GEMINI_API_KEY, GROQ_API_KEY, or NVIDIA_API_KEY as a server-only variable.');
+    throw new AptitudeGenerationError(503, 'No question provider is currently available. Please retry later.');
   }
 
-  const maxGenerationRoundsPerBatch = 4;
+  const maxGenerationRoundsPerBatch = interactive()?2:4;
   const questionsByPlanIndex = new Map<number, GeneratedQuestion>();
   let pendingPlan = plan.map(({ index, ...item }) => ({ index, ...item }));
   let successfulProvider: AIProvider = providers[0].provider;
@@ -1208,6 +1269,7 @@ export async function generateAptitudeQuestions(config: GenerationConfig): Promi
           }
           missing = missing.filter((_, index) => !completedIndexes.has(index));
           if (completedIndexes.size) {
+            round=0; // Progress is bounded by the five slots. Count only failed repairs.
             successfulProvider = credential.provider;
             lastFailure = undefined;
           } else {
@@ -1223,6 +1285,9 @@ export async function generateAptitudeQuestions(config: GenerationConfig): Promi
           });
         } catch (error) {
           lastFailure = safeFailureDetails(error);
+          const status=errorStatus(error);
+          if(isTransientProviderError(error)||status===404||status===408)penalize(credential.key,status);
+          if(status===401||status===403)penalize(credential.key,status,null,true);
           console.error('[aptitude] Provider could not complete its Aptitude batch', {
             provider: credential.provider,
             httpStatus: errorStatus(error) ?? (error instanceof AptitudeGenerationError ? error.status : null),
@@ -1234,8 +1299,8 @@ export async function generateAptitudeQuestions(config: GenerationConfig): Promi
               error instanceof AptitudeGenerationError &&
               ['input_limit', 'output_limit', 'token_limit', 'truncated_response'].includes(error.reason || '') &&
               requestPlan.length > 1) {
-            requestBatchSize = 1;
-            console.warn('[aptitude] Reducing NVIDIA retry to one question while preserving completed slots', {
+            requestBatchSize = Math.ceil(requestPlan.length/2);
+            console.warn('[aptitude] Reducing NVIDIA retry size while preserving completed slots', {
               provider: credential.provider, model: providerModel(credential.provider),
               retryBatchSize: requestBatchSize,
               outputTokenLimit: nvidiaGenerationTokenBudget(requestBatchSize),
@@ -1322,7 +1387,6 @@ export function selectAptitudeQuestions(
   }
   const slots: QuestionSlot[] = [];
   const bankQuestions: AptitudeQuestionCandidate[] = [];
-  const generationPlan: PlannedQuestion[] = [];
   const usedIds = new Set<string>();
   const usedStems: string[] = [];
   for (const item of plan) {
@@ -1333,7 +1397,6 @@ export function selectAptitudeQuestions(
     );
     if (candidateIndex < 0) {
       slots.push({ topicId: item.topicId, categoryId: item.categoryId, difficulty: item.difficulty });
-      generationPlan.push({ topicId: item.topicId, categoryId: item.categoryId, difficulty: item.difficulty });
       continue;
     }
     const [question] = available.splice(candidateIndex, 1);
@@ -1342,5 +1405,19 @@ export function selectAptitudeQuestions(
     bankQuestions.push(question);
     slots.push({ topicId: item.topicId, categoryId: item.categoryId, difficulty: item.difficulty, questionId: question.id });
   }
-  return { slots, bankQuestions, generationPlan };
+  // Keep balanced slots where possible, then reuse other eligible levels for Mixed.
+  if (config.difficulty === 'mixed') {
+    for (const slot of slots) {
+      if (slot.questionId) continue;
+      const spare = candidates.find(q => q.topicId === slot.topicId && q.categoryId === slot.categoryId &&
+        !usedIds.has(q.id) && !isDuplicateQuestion(q.question, usedStems));
+      if (!spare) continue;
+      slot.questionId = spare.id;
+      slot.difficulty = spare.difficulty;
+      usedIds.add(spare.id);
+      usedStems.push(spare.question);
+      bankQuestions.push(spare);
+    }
+  }
+  return { slots, bankQuestions, generationPlan: slots.filter(slot => !slot.questionId) };
 }

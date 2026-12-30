@@ -9,8 +9,9 @@ export interface RecentAptitudeQuestion {
 export async function getRecentAptitudeQuestionHistory(
   request: Request,
   topicIds: string[],
+  session?: Awaited<ReturnType<typeof userClient>>,
 ): Promise<RecentAptitudeQuestion[]> {
-  const { client, userId } = await userClient(request);
+  const { client, userId } = session ?? await userClient(request);
   const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
   const { data, error } = await client
     .from('aptitude_attempts')
@@ -48,8 +49,8 @@ export async function getRecentAptitudeQuestionHistory(
   return recentQuestions;
 }
 
-export async function callAptitudeRpc(request: Request, name: string, args: Record<string, unknown>, operation: string): Promise<unknown> {
-  const { client } = await userClient(request);
+export async function callAptitudeRpc(request: Request, name: string, args: Record<string, unknown>, operation: string, session?: Awaited<ReturnType<typeof userClient>>): Promise<unknown> {
+  const { client } = session ?? await userClient(request);
   const { data, error } = await client.rpc(name, args);
   if (error) {
     const message = error.message || '';

@@ -11,7 +11,6 @@ import {
   Award,
   BookOpenCheck,
   Briefcase,
-  TrendingUp,
   User,
   ExternalLink,
   Sparkles,
@@ -135,13 +134,6 @@ export const DashboardPage: React.FC = () => {
       description: 'Quantitative, logical reasoning, and verbal aptitude preparation for campus placements.',
       icon: Briefcase,
       tag: 'Placement',
-    },
-    {
-      id: 'analytics',
-      title: 'Progress & Analytics',
-      description: 'Objective tracking of topics mastered and mock assessment evaluations.',
-      icon: TrendingUp,
-      tag: 'Insights',
     },
   ];
 
