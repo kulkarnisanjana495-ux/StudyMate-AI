@@ -4,7 +4,6 @@ import {
   FileText,
   Award,
   BookOpenCheck,
-  Briefcase,
   TrendingUp,
   Sparkles,
   CheckCircle2,
@@ -13,7 +12,6 @@ import {
 import { BackButton } from '../components/BackButton';
 import { useAuth } from '../hooks/useAuth';
 import { Button } from '../components/ui/Button';
-import { PdfLearningPage } from './PdfLearningPage';
 import { AITutorPage } from './AITutorPage';
 
 interface ModuleDetails {
@@ -92,22 +90,6 @@ const MODULE_REGISTRY: Record<string, ModuleDetails> = {
     ],
     sampleActions: ['View high-weightage topics', 'Download formula cheat sheet', 'Track syllabus checklist'],
   },
-  aptitude: {
-    id: 'aptitude',
-    title: 'Aptitude Practice',
-    tagline: 'Quantitative, logical reasoning, and verbal aptitude prep',
-    category: 'Placement & Career',
-    icon: Briefcase,
-    overview:
-      'Prepare for campus placements and competitive entrance exams. Practice quantitative tricks, data interpretation, logical puzzles, and verbal reasoning.',
-    keyFeatures: [
-      'Speed math shortcuts and mental calculation drills',
-      'Topic coverage: Time & Work, P&C, Probability, Syllogisms',
-      'Company-specific test patterns (TCS, Infosys, Wipro, Amazon, etc.)',
-      'Detailed solution methods with alternate shortcut approaches',
-    ],
-    sampleActions: ['Practice Quant questions', 'Solve Logical puzzle', 'Take 20-min placement test'],
-  },
   analytics: {
     id: 'analytics',
     title: 'Progress & Analytics',
@@ -132,7 +114,6 @@ export const ModuleFeaturePage: React.FC = () => {
   const { profile } = useAuth();
 
   if (moduleId === 'ai-tutor') return <AITutorPage />;
-  if (moduleId === 'pdf-learning') return <PdfLearningPage />;
   if (['question-generator', 'study-planner', 'revision', 'pyq-analyzer'].includes(moduleId || '')) {
     return <Navigate to="/dashboard" replace />;
   }

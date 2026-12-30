@@ -3,16 +3,21 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "test": "tsx --test \"supabase/functions/**/*.test.ts\" \"src/**/*.test.ts\" \"src/**/*.test.tsx\"",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:pdf": "tsx --test tests/pdfProcessing.test.ts",
+    "test": "tsx --test \"supabase/functions/**/*.test.ts\" \"src/**/*.test.ts\" \"src/**/*.test.tsx\" \"tests/*.test.ts\""
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
+    "@napi-rs/canvas": "1.0.10",
     "@supabase/supabase-js": "^2.117.2",
     "@tailwindcss/vite": "^4.3.3",
     "@types/katex": "^0.16.8",
@@ -23,15 +28,21 @@
     "html5-qrcode": "^2.3.8",
     "jspdf": "^3.0.2",
     "jspdf-autotable": "^5.0.2",
-    "katex": "^0.19.1",
+    "katex": "^0.19.4",
     "lucide-react": "^0.546.0",
     "mermaid": "^11.17.2",
     "motion": "^12.23.24",
-    "pdfjs-dist": "^4.10.38",
+    "pdfjs-dist": "^6.4.299",
+    "pdfjs-tutor": "npm:pdfjs-dist@4.10.38",
     "qrcode": "^1.5.4",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "react-markdown": "^10.1.0",
     "react-router-dom": "^7.18.4",
+    "rehype-highlight": "^7.0.2",
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
     "vite": "^8.3.0"
   },
   "devDependencies": {
@@ -42,6 +53,7 @@
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.28.2",
+    "supabase": "^2.120.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"

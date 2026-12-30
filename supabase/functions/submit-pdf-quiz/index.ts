@@ -51,7 +51,7 @@ Deno.serve(async (request) => {
       for (const [index, value] of Object.entries(answers)) {
         const questionIndex = Number(index);
         if (!/^\d+$/.test(index) || !Number.isInteger(questionIndex) || questionIndex < 0 || questionIndex >= quiz.questions.length ||
-            !Number.isInteger(value) || value < 0 || value >= quiz.questions[questionIndex].options.length) {
+            typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value >= quiz.questions[questionIndex].options.length) {
           return jsonResponse({ error: 'One or more quiz answers are invalid.' }, 400);
         }
       }

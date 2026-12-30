@@ -32,8 +32,8 @@ export const LandingPage: React.FC = () => {
     },
     {
       icon: BookOpen,
-      title: 'AI Academic Tutor',
-      description: 'Step-by-step concept explanations tailored to university syllabi and engineering/degree standards.',
+      title: 'Aptitude Practice',
+      description: 'Practice quantitative aptitude, logical reasoning, and verbal skills.',
     },
     {
       icon: Award,

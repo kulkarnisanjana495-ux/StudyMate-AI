@@ -1,5 +1,5 @@
 import {captionKey} from '../../../supabase/functions/_shared/aiTutorFigureEvidence';
-import type * as PdfJsNamespace from 'pdfjs-dist';
+import type * as PdfJsNamespace from 'pdfjs-tutor';
 import {
   clusterVisualBoundingBoxes,
   findCaptionForRegion,
@@ -216,8 +216,8 @@ export async function extractPdfVisualAssets(
   let pdf: PdfJsNamespace.PDFDocumentProxy | null = null;
   try {
     const [pdfjsLib, workerModule] = await Promise.all([
-      import('pdfjs-dist'),
-      import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+      import('pdfjs-tutor'),
+      import('pdfjs-tutor/build/pdf.worker.min.mjs?url'),
     ]);
     if (workerModule?.default) {
       pdfjsLib.GlobalWorkerOptions.workerSrc = workerModule.default;
@@ -411,8 +411,8 @@ export async function extractPdfVisualAssetsFromBuffer(
 
 // Recover a missing private crop using its recorded page coordinates, never JPEG stream order.
 export async function recoverPdfRegion(file:Blob,pageNumber:number,box?:TutorVisualBoundingBox|null) {
-  const pdfjs=await import('pdfjs-dist');
-  pdfjs.GlobalWorkerOptions.workerSrc=(await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;
+  const pdfjs=await import('pdfjs-tutor');
+  pdfjs.GlobalWorkerOptions.workerSrc=(await import('pdfjs-tutor/build/pdf.worker.min.mjs?url')).default;
   const pdf=await pdfjs.getDocument({data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false}).promise;
   try {
     const page=await pdf.getPage(pageNumber);
@@ -431,8 +431,8 @@ export async function recoverPdfRegion(file:Blob,pageNumber:number,box?:TutorVis
 }
 
 export async function openTutorPdf(url:string) {
-  const pdfjs=await import('pdfjs-dist');
-  pdfjs.GlobalWorkerOptions.workerSrc=(await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;
+  const pdfjs=await import('pdfjs-tutor');
+  pdfjs.GlobalWorkerOptions.workerSrc=(await import('pdfjs-tutor/build/pdf.worker.min.mjs?url')).default;
   return pdfjs.getDocument({url,useSystemFonts:true,isEvalSupported:false}).promise;
 }
 
@@ -482,7 +482,7 @@ async function renderFromPage(url:string,pageNumber:number,caption:string):Promi
       return label.length>5 && (label.includes(key)||key.startsWith(label)||key.endsWith(label));
     });
     if(anchor){
-      const pdfjs=await import('pdfjs-dist');
+      const pdfjs=await import('pdfjs-tutor');
       const ops=await page.getOperatorList().catch(()=>null);
       const regions=ops ? clusterVisualBoundingBoxes(collectRawVisualBoxes(ops,viewport.transform as Matrix6,pdfjs.OPS),viewport.width,viewport.height):[];
       const near=regions.filter(r=>r.y+r.height<=anchor.y+12 && r.y+r.height>=anchor.y-viewport.height*.15 &&

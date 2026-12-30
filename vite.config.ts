@@ -1,3 +1,6 @@
+import {providerSetting} from './server/pdfLearning/providers';
+import {pdfLearningApiPlugin} from './vitePdfApiPlugin.ts';
+import {aptitudeApiPlugin} from './viteAptitudeApiPlugin.ts';
 import {quizMockDev} from './quizMockDev.ts';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
@@ -23,11 +26,16 @@ function resolveBuildPublicAppUrl(env: Record<string, string>): string {
 
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, process.cwd(), '');
+  // Make server-only API variables available to the local middleware without
+  // defining them in the browser bundle. Vercel supplies its variables directly.
+  for (const name of ['NVIDIA_API','GROQ_JSON_MODE', ...Object.keys(env).filter(providerSetting), 'VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY', 'SUPABASE_URL', 'SUPABASE_ANON_KEY']) {
+    if (!process.env[name] && env[name]) process.env[name] = env[name];
+  }
   const resolvedPublicAppUrl = resolveBuildPublicAppUrl(env);
 
   return {
     plugins: [
-      react(), tailwindcss(),
+      react(), tailwindcss(), pdfLearningApiPlugin(), aptitudeApiPlugin(),
       mode === 'development' && env.VITE_SUPABASE_URL === 'https://zsbtxwiumftuknheynrh.supabase.co'
         && env.QUIZ_MOCK_LOCAL_DEV !== 'false' && quizMockDev(env.VITE_SUPABASE_URL),
     ],

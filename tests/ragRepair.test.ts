@@ -1,0 +1,10 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { selectAnswerChunks } from '../server/pdfLearning/answerContext.ts';
+import { parsePdfAnswer, formatPdfAnswer, hasIncompletePdfAnswerMarkdown } from '../server/pdfLearning/answerFormat.ts';
+const payload = (answer: string, supported = true) => JSON.stringify({answer,supported,diagram_requested:false,diagram_available:false,diagram_page:0,figure_number:''});
+test('complete code is preserved', () => { const code = '```c\nint main() { return 0; }\n```'; assert.equal(parsePdfAnswer(payload(code),5,false,[]).answer,code); });
+test('truncated code and prose rejected', () => { for (const answer of ['```c\nint main() {','The answer is based on','First point.\n2.','An incomplete answer...']) assert.ok(hasIncompletePdfAnswerMarkdown(answer)); });
+test('multiple complete tables accepted', () => { const table = '| A | B |\n|---|---|\n| x | y |'; assert.equal(hasIncompletePdfAnswerMarkdown(table+'\n\n'+table),null); });
+test('marks total and unsupported state', () => { const result = parsePdfAnswer(payload('A database stores information.'),5,false,[]); assert.equal(result.marks_allocation.reduce((n,x)=>n+x.marks,0),5); assert.match(formatPdfAnswer(result,5),/\*\*Total\*\* \| \*\*5\*\*/); const unsupported = parsePdfAnswer(payload('The PDF does not contain this information.',false),5,false,[]); assert.equal(unsupported.supported,false); assert.equal(unsupported.marks_allocation.length,0); });
+test('higher marks allow broader retrieval', () => { const chunks = Array.from({length:20},(_,i)=>({page_number:i+1,chunk_index:0,content:`Distinct evidence ${i}`,score:1,stage:3})); assert.ok(selectAnswerChunks(chunks,10).length > selectAnswerChunks(chunks,2).length); });

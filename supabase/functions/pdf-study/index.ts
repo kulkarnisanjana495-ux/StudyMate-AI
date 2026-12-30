@@ -150,7 +150,7 @@ Deno.serve(async (request) => {
           !Number.isInteger(item.answer_index) || item.answer_index < 0 || item.answer_index > 3 ||
           typeof item.explanation !== 'string' || !item.explanation.trim() ||
           !Array.isArray(item.source_pages)) return null;
-      const pages = [...new Set(item.source_pages.filter((page: unknown) => Number.isInteger(page) && allowedPages.includes(page as number)))];
+      const pages = [...new Set<number>(item.source_pages.filter((page: unknown): page is number => typeof page === 'number' && Number.isInteger(page) && allowedPages.includes(page)))];
       if (!pages.length) return null;
       return {
         question: item.question.trim(),

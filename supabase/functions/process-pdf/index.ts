@@ -81,7 +81,7 @@ Deno.serve(async (request) => {
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
       const page = await pdf.getPage(pageNumber);
       const content = await page.getTextContent();
-      const pageText = content.items.map((item: { str?: string }) => item.str || '').join(' ');
+      const pageText = content.items.map(item => 'str' in item ? item.str : '').join(' ');
       for (const chunk of splitPage(pageText)) {
         pageChunks.push({ chunk_index: pageChunks.length, page_number: pageNumber, content: chunk });
       }

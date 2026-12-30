@@ -1,3 +1,7 @@
+import { AptitudePracticePage } from './pages/AptitudePracticePage';
+import { PdfWorkspace } from './pages/PdfWorkspace';
+import { PdfStudyPage } from './pages/PdfStudyPage';
+import { PdfLearningPage } from './pages/PdfLearningPage';
 import React, { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './hooks/useAuth';
@@ -312,6 +316,14 @@ export default function App() {
                 }
               />
               <Route
+                path="/modules/aptitude"
+                element={
+                  <ProtectedRoute>
+                    <AptitudePracticePage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
                 path="/modules/:moduleId"
                 element={
                   <ProtectedRoute>
@@ -323,10 +335,13 @@ export default function App() {
                 path="/modules/pdf-learning"
                 element={
                   <ProtectedRoute>
-                    <ModuleFeaturePage />
+                    <PdfWorkspace />
                   </ProtectedRoute>
                 }
-              />
+              >
+                <Route index element={<PdfLearningPage />} />
+                <Route path="study" element={<PdfStudyPage />} />
+              </Route>
               <Route
                 path="/pdf-learning"
                 element={<Navigate to="/modules/pdf-learning" replace />}

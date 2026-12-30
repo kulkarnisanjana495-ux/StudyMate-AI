@@ -236,10 +236,10 @@ export const DashboardPage: React.FC = () => {
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              Upcoming Learning Modules
+              Learning Modules
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Select any workspace module below to view planned capabilities.
+              Choose a module to start studying.
             </p>
           </div>
           <span className="text-xs px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 font-semibold border border-indigo-200 dark:border-indigo-800">
@@ -262,7 +262,7 @@ export const DashboardPage: React.FC = () => {
                     <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 group-hover:bg-indigo-600 group-hover:text-white transition-colors flex items-center justify-center">
                       <Icon className="w-5 h-5" />
                     </div>
-                    {mod.id !== 'ai-tutor' && mod.id !== 'quiz-mock' && mod.id !== 'live-quiz-arena' && <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 group-hover:bg-indigo-50 group-hover:text-indigo-600 dark:group-hover:bg-indigo-950/60 dark:group-hover:text-indigo-300 transition-colors">
+                    {['exam-prep', 'analytics'].includes(mod.id) && <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 group-hover:bg-indigo-50 group-hover:text-indigo-600 dark:group-hover:bg-indigo-950/60 dark:group-hover:text-indigo-300 transition-colors">
                       Coming soon
                     </span>}
                   </div>
