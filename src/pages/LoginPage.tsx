@@ -1,3 +1,4 @@
+import { returnTo } from '../services/auth/returnTo';
 import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Mail, Lock, Eye, EyeOff, LogIn, GraduationCap, RefreshCw } from 'lucide-react';
@@ -31,7 +32,7 @@ interface LoginPageProps {
 export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, profile, signOut } = useAuth();
+  const { user, profile, signOut, loading: restoring } = useAuth();
   const isAdminLogin = portal === 'admin';
 
   const [email, setEmail] = useState('');
@@ -72,7 +73,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
 
   // If already authenticated, redirect or enforce strict portal separation
   React.useEffect(() => {
-    if (!user) {
+    if (restoring || !user) {
       return;
     }
     const isEmailUnconfirmed = !user.email_confirmed_at;
@@ -108,11 +109,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
       if (profile && !isProfileComplete(profile)) {
         navigate('/complete-profile', { replace: true });
       } else {
-        const from = (location.state as { from?: { pathname: string } })?.from?.pathname || '/dashboard';
-        navigate(from, { replace: true });
+        navigate(returnTo('student'), { replace: true });
       }
     }
-  }, [user, profile, navigate, location, isAdminLogin, signOut]);
+  }, [restoring, user, profile, navigate, location, isAdminLogin, signOut]);
 
   const authenticatedAdmin = isAdminLogin && user?.app_metadata?.account_role === 'admin' && !!user.email_confirmed_at;
   const handleSubmit = async (e: React.FormEvent) => {
@@ -125,7 +125,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
       setLoading(true);
       try {
         await verifyAdminAccountSecret(secretCode.trim());
-        navigate('/live-quiz-arena/admin', {replace:true});
+        navigate(returnTo('admin'), {replace:true});
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Secret verification failed.');
       } finally { setLoading(false); }
@@ -187,7 +187,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
               collegeName: typeof meta.college_name === 'string' ? meta.college_name : undefined,
             });
           }
-          navigate('/live-quiz-arena/admin', { replace: true });
+          navigate(returnTo('admin'), { replace: true });
           return;
         }
 
@@ -200,13 +200,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
           return;
         }
 
-        // Check student profile completion and redirect
-        if (profile && !isProfileComplete(profile)) {
-          navigate('/complete-profile', { replace: true });
-        } else {
-          const from = (location.state as { from?: { pathname: string } })?.from?.pathname || '/dashboard';
-          navigate(from, { replace: true });
-        }
+        // The auth effect navigates once the current profile is ready.
       }
     } catch (err: unknown) {
       const rawMessage = err instanceof Error ? err.message : String(err);

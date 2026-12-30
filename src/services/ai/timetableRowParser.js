@@ -13,7 +13,7 @@ const MONTHS = new Map([
   ['oct', 10], ['october', 10], ['nov', 11], ['november', 11], ['dec', 12], ['december', 12],
 ]);
 
-const TIME_TOKEN = String.raw`(?:1[0-2]|0?[1-9]|2[0-3])(?:(?::|\.)(?:[0-5]\d))?\s*(?:a\.?m\.?|p\.?m\.?)?`;
+const TIME_TOKEN = String.raw`(?:[01]?\d|2[0-3])(?:(?::|\.)(?:[0-5]\d))?\s*(?:a\.?m\.?|p\.?m\.?)?`;
 const TIME_RANGE = new RegExp(String.raw`\b(${TIME_TOKEN})\s*(?:-|\u2013|\u2014|\bto\b)\s*(${TIME_TOKEN})(?![\d:.])`, 'i');
 const SINGLE_TIME = new RegExp(String.raw`\b${TIME_TOKEN}(?![\d:.])`, 'i');
 const COURSE_CODE = /\b[A-Z]{2,}[A-Z0-9-]*\d{2,}[A-Z0-9]*\b/i;
@@ -97,7 +97,7 @@ const headerFor = (cells) => {
   return {
     slots: cells.map(cell => findTimeRange(cell) ? cell : ""),
     date: findIndex(/\bdate\b/i),
-    subject: findIndex(/\bsubject\b|\bpaper\b/i),
+    subject: cells.findIndex(cell => /\b(?:subject|paper|course name|course title)\b/i.test(cell) && !/\bcode\b/i.test(cell)),
     code: findIndex(/\b(?:course|subject)\s*code\b|\bcode\b/i),
     time: findIndex(/\btime\b|\bslot\b/i),
     start: findIndex(/\bstart\b/i),
@@ -155,7 +155,9 @@ const extractRowsFromLine = (line, header, inheritedDate = '', allowCandidateWit
       : header?.time >= 0 && header.time !== dateCellIndex
         ? [cells[header.time]]
         : cells.filter((value, i) => i !== dateCellIndex && i !== index && /^(?:\d{1,2}:\d{2}|\d{1,2}\s*[ap]m)/i.test(value));
-    const examTime = header?.slots[index] || timeCells.filter(Boolean).join(' - ');
+    const examTime = header?.slots[index] || timeCells.filter(value =>
+      value && !findDate(value) && /\b\d{1,2}(?:[.:]\d{2}|\s*[ap]\.?m)/i.test(value)
+    ).join(' - ');
     const row = {
       subject,
       subjectCode: courseCode,
@@ -193,6 +195,13 @@ export function extractTimetableRowsFromText(text) {
     if (/^===\s*TABLE\s*===$/i.test(line)) {
       inTable = true;
       header = null;
+      lastExplicitDate = '';
+      lastDateColumn = -1;
+      continue;
+    }
+    if (/^=== PAGE \d+ ===$/.test(line)) {
+      header = null;
+      inTable = false;
       lastExplicitDate = '';
       lastDateColumn = -1;
       continue;

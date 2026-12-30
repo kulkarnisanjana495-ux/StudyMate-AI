@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Clock3, Plus } from 'lucide-react';
 import { Alert } from '../components/ui/Alert';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
-import { LiveQuizExtendTimeModal } from '../components/liveQuizArena/LiveQuizExtendTimeModal';
 import { sortLiveQuizResults, type LiveQuizResultSort } from '../services/liveQuizArena/liveQuizArenaResultSorting';
 import {
   getLiveQuizAdminResults,
@@ -16,7 +14,6 @@ import {
   type LiveQuizAdminResults,
   type LiveQuizResultResponse,
   type LiveQuizResultRow,
-  type ExtendQuizTimeResult,
 } from '../services/liveQuizArena/liveQuizArenaService';
 
 function formatTime(milliseconds: number | null): string {
@@ -72,7 +69,6 @@ export const LiveQuizArenaResultsPage: React.FC = () => {
   const [movingToPending, setMovingToPending] = useState(false);
   const [pendingError, setPendingError] = useState('');
 
-  const [showExtendTimeModal, setShowExtendTimeModal] = useState(false);
 
   const isQuizEnded = Boolean(
     data?.quiz && (
@@ -86,20 +82,11 @@ export const LiveQuizArenaResultsPage: React.FC = () => {
     data?.quiz.earliest_active_deadline_at
     && Date.parse(data.quiz.earliest_active_deadline_at) > Date.now(),
   );
-  const canExtendTime = Boolean(
-    data?.quiz && (
-      (data.quiz.status === 'live'
-        && (Date.parse(data.quiz.scheduled_end_at || '') > Date.now() || hasUnexpiredActiveAttempt))
-      || (data.quiz.status === 'completed'
-        && data.quiz.active_attempt_count > 0
-        && hasUnexpiredActiveAttempt)
-    ),
-  );
 
   const handleConfirmApproveReopen = async () => {
     if (!selectedRowForReopen?.attempt_id || reopening) return;
     if (isQuizEnded) {
-      setReopenError('The quiz has ended. No further attempts, reapprovals or extensions are permitted.');
+      setReopenError('The quiz has ended. No further attempts or reapprovals are permitted.');
       return;
     }
     setReopening(true);
@@ -252,23 +239,6 @@ export const LiveQuizArenaResultsPage: React.FC = () => {
           {data && <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{data.quiz.title} · {data.quiz.subject}</p>}
         </div>
         <div className="flex flex-wrap gap-2">
-          {canExtendTime && (
-            <Button
-              type="button"
-              size="sm"
-              title="Extend active quiz time for all participating students"
-              onClick={() => setShowExtendTimeModal(true)}
-              className="bg-indigo-600 text-white hover:bg-indigo-700"
-              leftIcon={(
-                <span className="relative inline-flex">
-                  <Clock3 className="h-4 w-4" />
-                  <Plus className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-indigo-600 text-white" />
-                </span>
-              )}
-            >
-              Extend for All
-            </Button>
-          )}
           <Button type="button" variant="outline" size="sm" onClick={() => navigate(`/live-quiz-arena/admin/quizzes/${quizId}/host`)}>Hosting</Button>
           <Button type="button" variant="outline" size="sm" onClick={() => navigate('/live-quiz-arena/admin/quizzes')}>Quizzes</Button>
           <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => void refresh()}>Refresh</Button>
@@ -279,7 +249,7 @@ export const LiveQuizArenaResultsPage: React.FC = () => {
       {notice && <Alert variant="success" title="Results updated">{notice}</Alert>}
       {isQuizEnded && !hasUnexpiredActiveAttempt && (
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400">
-          Notice: Quiz deadline has passed. Further attempts and extensions are not permitted.
+          Notice: Quiz deadline has passed. Further attempts are not permitted.
         </div>
       )}
 
@@ -573,7 +543,7 @@ export const LiveQuizArenaResultsPage: React.FC = () => {
 
           {isQuizEnded && (
             <Alert variant="warning" title="Quiz deadline passed">
-              The quiz has ended. No further attempts, reapprovals or extensions are permitted.
+              The quiz has ended. No further attempts or reapprovals are permitted.
             </Alert>
           )}
 
@@ -731,22 +701,6 @@ export const LiveQuizArenaResultsPage: React.FC = () => {
         </div>
       </Modal>
 
-      {data?.quiz && (
-        <LiveQuizExtendTimeModal
-          isOpen={showExtendTimeModal}
-          onClose={() => setShowExtendTimeModal(false)}
-          quizId={data.quiz.id}
-          quizTitle={data.quiz.title}
-          attemptDurationMinutes={data.quiz.attempt_duration_minutes}
-          scheduledEndAt={data.quiz.scheduled_end_at || ''}
-          earliestActiveDeadlineAt={data.quiz.earliest_active_deadline_at}
-          activeAttemptCount={data.quiz.active_attempt_count}
-          onSuccess={(result) => {
-            setNotice(`Quiz duration increased by ${result.added_minutes} minutes. ${result.affected_attempt_count} active student timers were updated.`);
-            void refresh();
-          }}
-        />
-      )}
     </div>
   );
 };

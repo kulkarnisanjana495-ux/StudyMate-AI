@@ -1,6 +1,7 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  Library, Radio, CalendarDays, KeyRound,
   GraduationCap,
   ArrowRight,
   BookOpen,
@@ -13,70 +14,25 @@ import {
 } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { useAuth } from '../hooks/useAuth';
-import { isProfileComplete } from '../types/profile';
 
 export const LandingPage: React.FC = () => {
   const navigate = useNavigate();
-  const { user, profile } = useAuth();
+  const { user, loading } = useAuth();
 
   const coreModules = [
-    {
-      icon: FileText,
-      title: 'AI Tutor',
-      description: 'Ask study questions, get tailored explanations, and practice with interactive quizzes. PDFs are optional.',
-    },
-    {
-      icon: Layers,
-      title: 'AI PDF/RAG',
-      description: 'Study uploaded PDFs with page-grounded answers, quizzes, and citations.',
-    },
-    {
-      icon: BookOpen,
-      title: 'Aptitude Practice',
-      description: 'Practice quantitative aptitude, logical reasoning, and verbal skills.',
-    },
-    {
-      icon: Award,
-      title: 'Quiz & Mock Tests',
-      description: 'Topic-wise timed assessments with university grading criteria and feedback.',
-    },
-    {
-      icon: ShieldCheck,
-      title: 'Verified Student Profiles',
-      description: 'College, year of study, and semester-specific customization for your academic journey.',
-    },
+    { icon: FileText, title: 'AI Tutor', description: 'Ask academic questions, receive personalized explanations, diagrams and study assistance.' },
+    { icon: Layers, title: 'AI PDF/RAG', description: 'Study uploaded PDFs using page-grounded answers and accurate citations.' },
+    { icon: BookOpen, title: 'Aptitude Practice', description: 'Practise quantitative aptitude, logical reasoning and verbal skills with topic-wise formula sheets.' },
+    { icon: Award, title: 'Quiz & Mock Tests', description: 'Create practice quizzes and timed contests with performance feedback.' },
+    { icon: Library, title: 'Question Paper Hub', description: 'Access previous examination question papers for academic preparation.' },
+    { icon: Radio, title: 'Live Quiz Arena', description: 'Participate in live assessments hosted by administrators.' },
+    { icon: CalendarDays, title: 'Exam Preparation & Study Planner', description: 'Upload examination timetables and generate personalized preparation schedules.' },
+    { icon: ShieldCheck, title: 'Verified Student Profiles', description: 'Email-verified student accounts with personalized academic profiles.' },
+    { icon: KeyRound, title: 'Verified Admin Accounts', description: 'Email-verified administrator accounts with secure secret-key authentication.' },
   ];
 
-  const handleCohortClick = () => {
-    // 1. Unauthenticated visitor -> start standard student registration onboarding
-    if (!user) {
-      navigate('/signup');
-      return;
-    }
-
-    // 2. Administrator account -> route to admin portal
-    const isAdmin =
-      user.app_metadata?.account_role === 'admin';
-    if (isAdmin) {
-      navigate('/live-quiz-arena/admin');
-      return;
-    }
-
-    // 3. Authenticated student with college already assigned and completed profile -> route to dashboard
-    const hasCollege = Boolean(
-      (profile?.college_name && profile.college_name.trim().length > 0) ||
-      (profile?.college_id && profile.college_id.trim().length > 0) ||
-      (user.user_metadata?.college_name && String(user.user_metadata.college_name).trim().length > 0) ||
-      (user.user_metadata?.college_id && String(user.user_metadata.college_id).trim().length > 0)
-    );
-
-    if (hasCollege && isProfileComplete(profile)) {
-      navigate('/dashboard');
-      return;
-    }
-
-    // 4. Authenticated student without college or with incomplete profile -> complete profile / onboarding
-    navigate('/complete-profile');
+  const startLearning = () => {
+    navigate(!user ? '/login' : user.app_metadata?.account_role === 'admin' ? '/live-quiz-arena/admin' : '/dashboard');
   };
 
   return (
@@ -137,7 +93,7 @@ export const LandingPage: React.FC = () => {
             </Button>
           </div>
           <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-            Admin registration requires college institutional authorization and approval.
+            Admin access requires email verification and a secret key.
           </p>
         </article>
       </section>
@@ -153,7 +109,7 @@ export const LandingPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="grid auto-rows-fr grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {coreModules.map((item, idx) => {
             const Icon = item.icon;
             return (
@@ -217,10 +173,10 @@ export const LandingPage: React.FC = () => {
               size="lg"
               leftIcon={<Users className="h-5 w-5 text-indigo-700 shrink-0" />}
               rightIcon={<ArrowRight className="h-4 w-4 text-indigo-500 shrink-0" />}
-              onClick={handleCohortClick}
+              disabled={loading} onClick={startLearning}
               className="w-full sm:w-auto shadow-lg shadow-indigo-950/30 transition-all duration-200 hover:shadow-xl hover:scale-[1.02] active:scale-[0.98] font-bold"
             >
-              Join Your College Cohort
+              Start Learning
             </Button>
           </div>
         </div>

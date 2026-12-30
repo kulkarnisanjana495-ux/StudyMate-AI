@@ -1,3 +1,4 @@
+import { PdfMic, PdfListen, usePdfVoice } from './PdfVoice';
 import {shareUrl,checkShareOrigin} from '../../services/pdfLearning/shareUrl';
 import {createPortal} from 'react-dom';
 import {createShareLink,editSharedTurn} from '../../services/pdfLearning/questionService';
@@ -118,7 +119,7 @@ function ShareDialog({item,tip,title,close}:ShareProps & {close:()=>void}){
       <div className="grid gap-2 rounded-xl bg-indigo-500/10 p-3">
         <label><input type="radio" name="permission" checked={!editable} onChange={()=>setEditable(false)}/> Read-only</label>
         <label><input type="radio" name="permission" checked={editable} onChange={()=>setEditable(true)}/> Editable</label>
-        <p>{editable?'Anyone signed in with this link can view the collaborative copy. With a matching prepared PDF they can change shared answers and add questions.':'Anyone with the link can read and copy this snapshot.'} Your original PDF and later private questions stay private. Check for personal details first.</p>
+        <p>{editable?'Anyone signed in with this link can view the collaborative copy. They can ask follow-ups. Editing existing answers or searching the PDF requires a matching prepared copy.':'Anyone with the link can read and copy this snapshot.'} Your original PDF and later private questions stay private. Check for personal details first.</p>
       </div>
       <label>Expires <select className="rounded border bg-white p-1 dark:bg-slate-800" value={days} onChange={e=>setDays(e.target.value)}>
         <option value="">Never</option><option value="1">After one day</option><option value="7">After a week</option><option value="30">After 30 days</option>
@@ -135,7 +136,7 @@ function ShareDialog({item,tip,title,close}:ShareProps & {close:()=>void}){
       {links.map(l=><fieldset disabled={busy} key={l.id} className="study-actions my-3 border-t pt-3">
         <p className="w-full">{l.whole_chat?'Conversation':'Selected answer'} &middot; {l.access_mode==='read'?'Read-only':'Editable'} &middot; {new Date(l.created_at).toLocaleString()} {l.expires_at && ' until '+new Date(l.expires_at).toLocaleString()}</p>
         {l.owner_token?<button onClick={()=>void copyLink(l.owner_token!)}>Copy Link</button>:<button onClick={()=>void change('rotate',l.id)}>Replace legacy URL</button>}
-        <button onClick={()=>{if(l.access_mode==='edit'||confirm('Allow signed-in readers with a matching PDF to change and continue this shared copy?'))void change(l.access_mode==='read'?'edit':'read',l.id)}}>{l.access_mode==='edit'?'Make read-only':'Make editable'}</button>
+        <button onClick={()=>{if(l.access_mode==='edit'||confirm('Allow signed-in readers to continue this shared copy and edit answers with a matching PDF?'))void change(l.access_mode==='read'?'edit':'read',l.id)}}>{l.access_mode==='edit'?'Make read-only':'Make editable'}</button>
         <button onClick={()=>void change('revoke',l.id)}>Revoke Link</button>
       </fieldset>)}
       {!!links.length && <button disabled={busy} className="text-red-500" onClick={()=>{if(confirm('Revoke all links to this conversation?'))void change('revoke_all')}}>Revoke all links</button>}
@@ -143,15 +144,18 @@ function ShareDialog({item,tip,title,close}:ShareProps & {close:()=>void}){
   </dialog>
 }
 
-type Message={question:string;answer:string;marks:number;author?:string;created?:string;editor?:string;edited?:string;
+type Message={conversationOnly?:boolean;question:string;answer:string;marks:number;author?:string;created?:string;editor?:string;edited?:string;
   pages:Array<{page:number;figure?:boolean;box?:string;printed?:string;label?:string;asset?:string;caption?:string}>};
 type Shared={mode:'read'|'edit';version:number;messages:Message[];document:string|null};
 type Draft={index:number|null;question:string;marks:number;version:number};
 export function SharedStudy({token}:{token:string}){
   const [view,setView]=useState<Shared|null>();
+  const scope = token + ':' + view?.version;
+  const voice = usePdfVoice(scope);
   const [login,setLogin]=useState(false);
   const [doc,setDoc]=useState<PdfDocument|null>(null);
   const [draft,setDraft]=useState<Draft>();
+  const [conversationOnly,setConversationOnly]=useState(false);
   const [saving,setSaving]=useState(false);
   const [notice,setNotice]=useState('');
   const refresh=React.useRef(()=>{});
@@ -190,31 +194,40 @@ export function SharedStudy({token}:{token:string}){
   },[token]);
   const canEdit=view?.mode==='edit' && !!view.document;
   async function save(input:Draft){
-    if(!canEdit || saving || input.version!==view?.version)return;
+    if(voice.recording || view?.mode!=='edit' || (input.index!==null&&!canEdit) || saving || input.version!==view.version)return;
     setSaving(true);setNotice('');
     try{
-      await editSharedTurn({shareToken:token,shareVersion:input.version,editIndex:input.index,question:input.question,marks:input.marks});
+      await editSharedTurn({shareToken:token,shareVersion:input.version,editIndex:input.index,conversationOnly:input.index===null&&(!view.document||conversationOnly),question:input.question,marks:input.marks});
       setDraft(undefined);setNotice('Shared conversation updated.');
     }catch(e){setNotice(e instanceof Error?e.message:'Could not update shared notes.')}
     finally{setSaving(false);refresh.current()}
   }
   function editor(index:number|null){
-    if(!draft || draft.index!==index || !canEdit)return null;
-    const stale=draft.version!==view?.version;
-    return <form className="study-actions my-4" onSubmit={e=>{e.preventDefault();void save(draft)}}>
-      <textarea className="w-full rounded-lg border bg-transparent p-3 text-base" required maxLength={2000} aria-label="Shared question" disabled={saving} value={draft.question} onChange={e=>setDraft({...draft,question:e.target.value})}/>
-      <label>Marks <input type="number" className="w-20 rounded border bg-transparent p-2" required min={1} disabled={saving} value={draft.marks||''} onChange={e=>setDraft({...draft,marks:Number(e.target.value)})}/></label>
-      <button disabled={saving||stale||!draft.question.trim()}>{saving?'Generating...':index===null?'Ask follow-up':'Save & Regenerate'}</button>
-      <button type="button" disabled={saving} onClick={()=>setDraft(undefined)}>Cancel</button>
+    if(view?.mode!=='edit'||(index!==null&&!canEdit))return null;
+    const input=draft??{index:null,question:'',marks:view.messages.at(-1)?.marks||5,version:view.version};
+    if(input.index!==index)return null;
+    const stale=input.version!==view.version;
+    return <form className="study-actions my-4" onSubmit={e=>{e.preventDefault();void save(input)}}>
+      {index===null&&<div className="mb-2">
+        <h2 className="font-semibold">Ask a follow-up</h2>
+        {view.document&&<label><input type="checkbox" checked={conversationOnly} disabled={saving}
+          onChange={e=>setConversationOnly(e.target.checked)}/> Ask independently without searching my PDF</label>}
+        {(!view.document||conversationOnly)&&<p className="text-sm">Uses shared messages and general knowledge. The original PDF is private.</p>}
+      </div>}
+      <PdfMic key={scope} voice={voice} value={input.question} onChange={question=>setDraft({...input,question})} disabled={saving||stale}/>
+      <textarea readOnly={voice.recording} placeholder="Ask about this conversation or start a new question" className="w-full rounded-lg border bg-transparent p-3 text-base" required maxLength={2000} aria-label="Shared question" disabled={saving} value={input.question} onChange={e=>setDraft({...input,question:e.target.value})}/>
+      <label>Marks <input type="number" className="w-20 rounded border bg-transparent p-2" required min={1} disabled={saving} value={input.marks||''} onChange={e=>setDraft({...input,marks:Number(e.target.value)})}/></label>
+      <button disabled={voice.recording||saving||stale||!input.question.trim()}>{saving?'Generating...':index===null?'Ask follow-up':'Save & Regenerate'}</button>
+      {draft&&<button type="button" disabled={voice.recording||saving} onClick={()=>setDraft(undefined)}>Cancel</button>}
       {stale && <p role="alert">This copy changed. Copy your draft, cancel and review the latest messages before retrying.</p>}
     </form>
   }
-  return <main className="mx-auto min-h-screen max-w-3xl space-y-6 break-words p-6 text-slate-900 dark:bg-slate-950 dark:text-white">
+  return <div className="bg-white dark:bg-slate-950"><main className="mx-auto min-h-screen max-w-3xl space-y-6 break-words p-6 text-slate-900 dark:bg-slate-950 dark:text-white">
     <header className="font-semibold">StudyMate AI &middot; Shared study notes {view && (view.mode==='read'?' / Read-only':' / Editable collaborative copy')}</header>
     {login?<p><a className="underline" href="/login" target="_blank" rel="noopener noreferrer">Sign in to StudyMate</a> and return to this tab to open the editable link.</p>:
       view===undefined?'Loading...':!view?'This link is unavailable or has been revoked.':<>
       {view.mode==='edit' && <p>Changes are visible to everyone using this link. The owner's private chat stays separate.
-        {!view.document && ' To edit, regenerate or continue, prepare a matching PDF in your own library and refresh. This link grants no textbook access.'}</p>}
+        {!view.document && ' For PDF-specific answers, editing or regeneration, prepare a matching PDF in your library and refresh.'}</p>}
       {view.messages.map((row,i)=>{
         const source_pages=row.pages.map(p=>({page:p.page,printedPage:p.printed,excerpt:'',diagram:p.figure?{box:p.box||null,figure:p.label||'',caption:p.caption,asset:p.asset}:undefined}));
         const input={index:i,question:row.question,marks:row.marks,version:view.version};
@@ -224,18 +237,19 @@ export function SharedStudy({token}:{token:string}){
             {row.editor && ' / Edited by '+row.editor+' '+new Date(row.edited!).toLocaleString()}</p>
           <CopyButtons item={{source_pages,answer:row.answer}}/>
           {canEdit && !draft && <div className="study-actions">
-            <button disabled={saving} onClick={()=>setDraft(input)}>Edit Question</button>
-            <button disabled={saving} onClick={()=>void save(input)}>Regenerate</button>
+            <button disabled={voice.recording||saving} onClick={()=>setDraft(input)}>Edit Question</button>
+            <button disabled={voice.recording||saving} onClick={()=>void save(input)}>Regenerate</button>
           </div>}
           {editor(i)}
+          {row.conversationOnly&&<p className="text-xs">Shared conversation and general knowledge</p>}
+          <PdfListen voice={voice} id={String(i)} answer={row.answer}/>
           <StudyAnswer answer={row.answer}/>
           <footer>{row.pages.map(p=>'PDF page '+p.page+(p.printed?' (printed '+p.printed+')':'')+(p.figure&&!p.asset&&!view.document?' (original figure private)':'')).join(' / ')}</footer>
           <PdfOriginalDiagram key={view.version} share={{token,version:view.version}} item={{id:String(i),document_id:view.document||'',source_pages:source_pages.filter(p=>p.diagram?.asset || doc && doc.id===view.document)}} document={doc}/>
         </article>
       })}
-      {canEdit && !draft && <div className="study-actions"><button disabled={saving} onClick={()=>setDraft({index:null,question:'',marks:view.messages.at(-1)?.marks||5,version:view.version})}>Continue conversation</button></div>}
       {editor(null)}
       <p role="status">{saving?'Generating a shared answer...':notice}</p>
     </>}
-  </main>
+  </main></div>
 }

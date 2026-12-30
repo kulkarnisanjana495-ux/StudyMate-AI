@@ -1,3 +1,5 @@
+import { useSearchParams } from 'react-router-dom';
+import { APTITUDE_TOPIC_BY_ID } from '../data/aptitudeSyllabus';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { Alert } from '../components/ui/Alert';
@@ -24,13 +26,17 @@ const inputClass = 'w-full rounded-xl border border-slate-200 bg-white px-3.5 py
 
 export const QuizMockPage: React.FC<{ initialSection?: QuizSessionType }> = ({ initialSection }) => {
   const { user } = useAuth();
-  const [screen, setScreen] = useState<Screen>('home');
+  const [params]=useSearchParams();
+  const aptitude=APTITUDE_TOPIC_BY_ID.get(params.get('aptitude')||'');
+  const [screen, setScreen] = useState<Screen>(aptitude?'configure':'home');
   const [section, setSection] = useState<QuizSessionType>(initialSection || 'practice');
-  const [subject, setSubject] = useState('');
+  const [subject, setSubject] = useState(aptitude?.categoryName||'');
   const [testTitle, setTestTitle] = useState('');
-  const [topic, setTopic] = useState('');
+  const [topic, setTopic] = useState(aptitude?.name||'');
   const [concept, setConcept] = useState('');
-  const [instructions, setInstructions] = useState('');
+  const [instructions, setInstructions] = useState(aptitude
+    ? 'Create placement aptitude questions exclusively on the selected topic in the selected category. Use relevant problem-solving scenarios and verified solutions. Exclude unrelated academic questions.'
+    : '');
   const [difficulty, setDifficulty] = useState<QuizDifficulty>('intermediate');
   const [countChoice, setCountChoice] = useState('10');
   const [customCount, setCustomCount] = useState('');
@@ -81,7 +87,8 @@ export const QuizMockPage: React.FC<{ initialSection?: QuizSessionType }> = ({ i
     finally { setLoadingHistory(false); }
   }, [user]);
 
-  useEffect(() => { void refreshHistory(); }, [refreshHistory]);
+  const loadHistory = !aptitude || screen==='home' || screen==='history';
+  useEffect(() => { if (loadHistory) void refreshHistory(); }, [refreshHistory, loadHistory]);
 
   const updateResponse = (updated: QuizMockResponse) => {
     setPayload((current) => current ? {

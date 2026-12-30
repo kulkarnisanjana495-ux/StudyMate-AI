@@ -143,3 +143,32 @@ test('rejects non-DOCX bytes instead of returning empty text', () => {
     message: 'DOCUMENT_SIGNATURE_MISMATCH',
   });
 });
+
+test('reads multiple sessions on one date and resets PDF columns between pages', async () => {
+  const { jsPDF } = await import('jspdf');
+  const { extractTimetableRowsFromText } = await import('./timetableRowParser.js');
+  const pdf = new jsPDF();
+  const row = (y, cells) => cells.forEach((cell, i) => pdf.text(cell, [10, 80, 160][i], y));
+  row(15, ['Date', 'Subject', 'Time']);
+  row(25, ['14/02/2028', 'Data Structures', '09:30 AM']);
+  row(35, ['14/02/2028', 'Computer Networks', '14:30']);
+  pdf.addPage();
+  row(15, ['Subject', 'Date']);
+  row(25, ['Linear Algebra', '16-Feb-2028']);
+  const rows = extractTimetableRowsFromText(await extractPdfTextFromBuffer(pdf.output('arraybuffer')));
+  assert.deepEqual(rows.map(r => [r.subject, r.date, r.examTime]), [
+    ['Data Structures', '2028-02-14', '09:30 AM'],
+    ['Computer Networks', '2028-02-14', '14:30'],
+    ['Linear Algebra', '2028-02-16', undefined],
+  ]);
+});
+
+test('rejects unreadable, locked and malformed PDF content', async () => {
+  const { jsPDF } = await import('jspdf');
+  const blank = new jsPDF();
+  blank.addImage({ data: new Uint8ClampedArray([30, 30, 30, 255]), width: 1, height: 1 }, 'RGBA', 5, 5, 50, 50);
+  await assert.rejects(extractPdfTextFromBuffer(blank.output('arraybuffer')), /PDF_NO_TEXT/);
+  const locked = new jsPDF({ encryption: { userPassword: 'fixture' } });
+  await assert.rejects(extractPdfTextFromBuffer(locked.output('arraybuffer')), { name: 'PasswordException' });
+  await assert.rejects(extractPdfTextFromBuffer(Buffer.from('%PDF-1.7 broken')));
+});

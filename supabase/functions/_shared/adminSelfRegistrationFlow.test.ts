@@ -21,9 +21,9 @@ test('secret setup stores the secret without making or awaiting a membership req
   assert.match(setup, /navigate\('\/admin\/login'/);
 });
 
-test('successful secret authentication routes directly to the existing Admin Dashboard', () => {
+test('successful secret authentication returns to the protected admin destination', () => {
   assert.match(login, /verifyAdminAccountSecret\(secretCode\.trim\(\)\)/);
-  assert.match(login, /navigate\('\/live-quiz-arena\/admin', \{ replace: true \}\)/);
+  assert.match(login, /navigate\(returnTo\('admin'\), \{ replace: true \}\)/);
   assert.match(protectedRoute, /verifyAdminAccountSession\(\)/);
   assert.doesNotMatch(protectedRoute, /getLiveQuizAdminApprovedColleges|membership approval/i);
 });

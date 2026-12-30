@@ -51,9 +51,9 @@ describe('Word-only timetable upload validation', () => {
     }
   });
 
-  it('allows real PDF and PNG signatures into the review workflow',async()=>{
+  it('allows PDF but rejects PNG signatures into the review workflow',async()=>{
     expect(await validateTimetableUploadFile(new File(['%PDF-1.7'],'test.pdf',{type:'application/pdf'}))).toBe(true);
-    expect(await validateTimetableUploadFile(new File([Uint8Array.from([137,80,78,71,13,10,26,10])],'test.png',{type:'image/png'}))).toBe(true);
+    expect(await validateTimetableUploadFile(new File([Uint8Array.from([137,80,78,71,13,10,26,10])],'test.png',{type:'image/png'}))).toBe(false);
   });
   it('rejects MIME mismatches, signature mismatches, and files over 12 MB', async () => {
     const wrongMime = new File([Uint8Array.from([0x50, 0x4b, 0x03, 0x04])], 'exam.docx', { type: 'application/msword' });
@@ -67,7 +67,7 @@ describe('Word-only timetable upload validation', () => {
   });
 
   it('keeps the upload helper and unsupported-format message exact', () => {
-    expect(UNSUPPORTED_TIMETABLE_FILE_MESSAGE).toBe('Unsupported file format. Upload a DOC, DOCX, PDF, JPG, PNG or WebP timetable.');
+    expect(UNSUPPORTED_TIMETABLE_FILE_MESSAGE).toBe('Unsupported file format. Upload a DOC, DOCX or text-based PDF timetable.');
   });
 });
 

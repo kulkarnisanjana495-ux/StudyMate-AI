@@ -8,7 +8,7 @@ export type SupportedTimetableDocument = {
 const DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const DOC_TYPE = 'application/msword';
 export const MAX_TIMETABLE_UPLOAD_SIZE = 12_000_000;
-export const UNSUPPORTED_TIMETABLE_FILE_MESSAGE = 'Unsupported file format. Upload a DOC, DOCX, PDF, JPG, PNG or WebP timetable.';
+export const UNSUPPORTED_TIMETABLE_FILE_MESSAGE = 'Unsupported file format. Upload a DOC, DOCX or text-based PDF timetable.';
 const MAX_PDF_PAGES = 60;
 const MIN_EMBEDDED_PAGE_TEXT_LENGTH = 48;
 const TIMETABLE_DATE_PATTERN = /\b(?:\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})\b/;
@@ -201,7 +201,7 @@ const verifyFileSignature = async (file: File, kind: SupportedTimetableDocument[
 export async function validateTimetableUploadFile(file: File): Promise<boolean> {
   if (!file.size || file.size > MAX_TIMETABLE_UPLOAD_SIZE) return false;
   const supported = identifyTimetableDocument(file);
-  if (!supported) return false;
+  if (!supported || supported.kind === 'image') return false;
   try {
     await verifyFileSignature(file, supported.kind);
     return true;

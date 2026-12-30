@@ -600,6 +600,23 @@ export async function POST(request: Request): Promise<Response> {
          !Number.isSafeInteger(shareVersion) || (editIndex!=null && !Number.isSafeInteger(editIndex)) ||
          body.parentId!=null || body.revisionOf!=null || body.conversationId!=null)
         throw new ApiError(400,'Invalid shared edit.');
+      if(body.conversationOnly===true){
+        if(editIndex!=null)throw new ApiError(400,'Conversation follow-ups must append a new question.');
+        const {data,error}=await client.functions.invoke('pdf-rag-v2',{
+          headers:{Authorization:request.headers.get('Authorization')!},
+          body:{action:'followup',shareToken,shareVersion,question,marks,requestId},
+          signal:AbortSignal.timeout(50000)
+        });
+        if(error||data?.updated!==true){
+          const code=Number(error?.context?.status);
+          if(code===409)throw sharingError('Conflict');
+          if(code===429)throw sharingError('Quota');
+          if(code===403||code===401)throw sharingError('Denied');
+          if(code===422)throw new ApiError(422,'Try a different question or prepare a matching PDF for document-specific details.');
+          throw new ApiError(503,'The follow-up could not be saved. Refresh before retrying.');
+        }
+        return json({updated:true});
+      }
       const {data:job,error}=await client.rpc('begin_pdf_edit',{
         p_token:shareToken,p_version:shareVersion,p_index:editIndex??null,p_question:question,p_marks:marks
       });

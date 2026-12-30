@@ -1,3 +1,4 @@
+import { returnTo } from '../services/auth/returnTo';
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -62,7 +63,7 @@ export const CompleteProfilePage: React.FC = () => {
   // If already profile-complete, redirect to dashboard
   useEffect(() => {
     if (profile && isProfileComplete(profile)) {
-      navigate('/dashboard', { replace: true });
+      navigate(returnTo('student'), { replace: true });
     }
   }, [profile, navigate]);
 
@@ -277,13 +278,10 @@ export const CompleteProfilePage: React.FC = () => {
 
       setFeedback({
         type: 'success',
-        message: 'Profile completed successfully! Redirecting to your dashboard...',
+        message: 'Profile completed successfully! Redirecting...',
       });
 
-      // Navigate to dashboard
-      setTimeout(() => {
-        navigate('/dashboard', { replace: true });
-      }, 500);
+      // The profile effect navigates after refresh.
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to complete profile.';
       setFeedback({ type: 'error', message: msg });

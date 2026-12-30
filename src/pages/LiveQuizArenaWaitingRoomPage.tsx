@@ -36,7 +36,7 @@ function statusMessage(
   if (context?.isDeadlinePassed) {
     return {
       title: 'Quiz deadline passed',
-      message: 'Further attempts and extensions are not permitted.',
+      message: 'Further attempts are not permitted.',
       variant: 'warning',
     };
   }
@@ -317,7 +317,7 @@ export const LiveQuizArenaWaitingRoomPage: React.FC = () => {
   const handleSendReopenRequest = async () => {
     if (!latestAttempt?.id || requestingReopen) return;
     if (isQuizEnded) {
-      setRequestError('Quiz deadline has passed. Further attempts and extensions are not permitted.');
+      setRequestError('Quiz deadline has passed. Further attempts are not permitted.');
       return;
     }
     if (!studentReason.trim() || studentReason.trim().length < 5) {
@@ -507,7 +507,7 @@ export const LiveQuizArenaWaitingRoomPage: React.FC = () => {
                 Quiz Deadline Passed
               </h4>
               <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                Quiz deadline has passed. Further attempts and extensions are not permitted.
+                Quiz deadline has passed. Further attempts are not permitted.
               </p>
             </div>
           )}

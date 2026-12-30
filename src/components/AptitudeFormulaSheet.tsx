@@ -23,7 +23,7 @@ export const AptitudeFormulaSheet = memo(function AptitudeFormulaSheet({ topicId
             <p className="my-1 text-slate-600 dark:text-slate-300">{definitions}</p>
             <dl className="space-y-1">
               {formulas.map(({ name, tex, condition }, i) => (
-                <div key={name} className={i === 0 ? 'rounded border border-indigo-300 px-2 py-1 dark:border-indigo-600' : 'border-b border-slate-200 pb-1 dark:border-slate-700'}>
+                <div key={name} className={i === 0 ? 'rounded border border-indigo-300 px-2 py-1 dark:border-indigo-400' : 'border-b border-slate-200 pb-1 dark:border-slate-500'}>
                   <dt className="text-xs font-semibold text-indigo-800 dark:text-indigo-200">{name}</dt>
                   <dd className="overflow-x-auto py-1"><MathText tex={tex}/></dd>
                   {condition && <dd className="text-xs text-slate-600 dark:text-slate-300">{condition}</dd>}

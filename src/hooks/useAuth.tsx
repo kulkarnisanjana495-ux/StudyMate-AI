@@ -77,6 +77,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       const fetched = await fetchProfile(currentUser.id);
+      if (activeUserIdRef.current !== currentUser.id) return;
       if (fetched) {
         setProfile(fetched);
       } else {
@@ -100,7 +101,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setTimeout(async () => {
           if (currentUser?.id && currentUser.app_metadata?.account_role !== 'admin') {
             const recheck = await fetchProfile(currentUser.id);
-            if (recheck) setProfile(recheck);
+            if (recheck && activeUserIdRef.current === currentUser.id) setProfile(recheck);
           }
         }, 1500);
       }
@@ -154,6 +155,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Listen to Supabase auth events
   useEffect(() => {
     let isMounted = true;
+    let revision = 0;
 
     async function initAuth() {
       setLoading(true);
@@ -183,6 +185,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
 
+        if (!isMounted || revision !== 0) return;
         if (isMounted) {
           activeUserIdRef.current = currentSession?.user?.id ?? null;
           setSession(currentSession);
@@ -198,7 +201,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         console.error('Auth initialization error:', err);
         if (isMounted) setError('Failed to initialize session');
       } finally {
-        if (isMounted) setLoading(false);
+        if (isMounted && revision === 0) setLoading(false);
       }
     }
 
@@ -206,9 +209,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, newSession) => {
+    } = supabase.auth.onAuthStateChange((event, newSession) => {
       if (!isMounted) return;
 
+      // getSession owns initialization until its profile lookup settles.
+      if (event === 'INITIAL_SESSION') return;
+      const current = ++revision;
       const safeSession = newSession ?? null;
       const previousUserId = activeUserIdRef.current;
       activeUserIdRef.current = safeSession?.user?.id ?? null;
@@ -220,24 +226,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setPasswordRecoveryActive(true);
       }
 
-      if (event === 'SIGNED_IN') {
-        if (!previousUserId && safeSession?.user) {
-          setSessionSignInNonce((prev) => prev + 1);
-        }
-        if (safeSession?.user) {
-          await loadProfileForUser(safeSession.user);
-        }
-      } else if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
-        if (safeSession?.user) {
-          await loadProfileForUser(safeSession.user);
-        }
-      } else if (event === 'SIGNED_OUT') {
+      if (event === 'SIGNED_OUT') {
         clearSensitiveClientAuthStorage();
         setProfile(null);
         setPasswordRecoveryActive(false);
       }
-
-      setLoading(false);
+      if (!safeSession?.user) {
+        setLoading(false);
+        return;
+      }
+      if (previousUserId !== safeSession.user.id) {
+        setProfile(null);
+        setLoading(true);
+        if (event === 'SIGNED_IN') setSessionSignInNonce((prev) => prev + 1);
+      }
+      // Release the Supabase auth lock before fetching an authenticated profile.
+      void Promise.resolve().then(async () => {
+        if (!isMounted || revision !== current) return;
+        await loadProfileForUser(safeSession.user);
+        if (isMounted && revision === current) setLoading(false);
+      });
     });
 
     return () => {
