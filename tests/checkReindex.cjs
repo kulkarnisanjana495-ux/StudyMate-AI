@@ -1,0 +1,36 @@
+// Run with Node and @electric-sql/pglite. Never connects to a server.
+const {PGlite}=require('@electric-sql/pglite');
+const assert=require('node:assert/strict');
+const sql=file=>require('fs').readFileSync('supabase/migrations/'+file+'.sql','utf8');
+(async()=>{
+ const db=new PGlite();
+ const uid='11111111-1111-4111-8111-111111111111',doc='22222222-2222-4222-8222-222222222222';
+ const schema=sql('20261009120000_create_pdf_rag_history');
+ await db.exec(`create role authenticated; create role anon; create schema auth;
+ create table auth.users(id uuid primary key);
+ insert into auth.users values ('${uid}');
+ create function auth.uid() returns uuid language sql as $$select current_setting('test.uid')::uuid$$;
+ grant usage on schema auth to authenticated;
+ create table pdf_documents(id uuid,user_id uuid,processing_status text,unique(id,user_id));
+ grant select,update on pdf_documents to authenticated;
+ insert into pdf_documents values ('${doc}','${uid}','ready');
+ create table pdf_question_history(answer text); insert into pdf_question_history values('saved');
+ `+schema.slice(schema.indexOf('create table if not exists public.pdf_document_chunks'),schema.indexOf('grant select, insert, update, delete on public.pdf_document_chunks to authenticated;')+ 'grant select, insert, update, delete on public.pdf_document_chunks to authenticated;'.length));
+ const migration=sql('20261228090000_refresh_pdf_index');
+ await db.exec('begin;'+migration+'rollback;');
+ await db.exec(migration+`set role authenticated; set test.uid='${uid}';`);
+ const refresh=rows=>db.query('select refresh_pdf_index($1,$2::jsonb)',[doc,JSON.stringify(rows)]);
+ const chunk={page_number:2,chunk_index:0,content:'original'};
+ await refresh([chunk]);
+ await assert.rejects(refresh([]));
+ await assert.rejects(refresh([chunk,chunk]));
+ assert.equal((await db.query('select content from pdf_document_chunks')).rows[0].content,'original');
+ await refresh([{...chunk,content:'updated'}]);
+ await db.exec(`set test.uid='${doc}'`);
+ await assert.rejects(refresh([chunk]));
+ await db.exec('reset role');
+ assert.equal((await db.query('select content from pdf_document_chunks')).rows[0].content,'updated');
+ assert.equal((await db.query('select answer from pdf_question_history')).rows[0].answer,'saved');
+ console.log('PostgreSQL rollback, replacement, ownership and history checks passed');
+ await db.close();
+})().catch(e=>{console.error(e.message);process.exitCode=1});

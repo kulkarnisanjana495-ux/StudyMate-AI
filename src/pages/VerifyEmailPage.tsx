@@ -20,6 +20,7 @@ export const VerifyEmailPage: React.FC = () => {
 
   const emailParam = searchParams.get('email') || user?.email || '';
   const [emailInput, setEmailInput] = useState(emailParam);
+  const isAdmin = searchParams.get('admin') === 'true' || user?.app_metadata?.account_role === 'admin';
 
   const [resending, setResending] = useState(false);
   const [resendStatus, setResendStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -49,7 +50,9 @@ export const VerifyEmailPage: React.FC = () => {
     try {
       setResending(true);
       setResendStatus(null);
-      await resendVerificationEmail(targetEmail);
+      await resendVerificationEmail(targetEmail, isAdmin ? {
+        emailRedirectTo: `${window.location.origin}/auth/callback?admin=true`,
+      } : undefined);
       setResendStatus({
         type: 'success',
         message: `Verification link successfully resent to ${targetEmail}. Please check your inbox.`,
@@ -68,7 +71,7 @@ export const VerifyEmailPage: React.FC = () => {
   return (
     <div className="max-w-md mx-auto py-8 sm:py-12">
       <div className="mb-4 flex items-center justify-start">
-        <BackButton fallback="/login" label="Back to Login" />
+        <BackButton fallback={isAdmin ? '/admin/login' : '/login'} label={isAdmin ? 'Back to Admin Login' : 'Back to Login'} />
       </div>
 
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm text-center">
@@ -79,20 +82,22 @@ export const VerifyEmailPage: React.FC = () => {
               <CheckCircle2 className="w-8 h-8" />
             </div>
             <h2 className="text-2xl font-bold text-slate-900 dark:text-white">
-              Email Verified Successfully!
+              {isAdmin ? 'Admin Email Verified!' : 'Email Verified Successfully!'}
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Your email is confirmed. You can now access your full academic dashboard and student profile.
+              {isAdmin
+                ? 'Your administrator email has been confirmed. Proceed to select your secret code combination.'
+                : 'Your email is confirmed. You can now access your full academic dashboard and student profile.'}
             </p>
             <div className="pt-2">
               <Button
                 variant="primary"
                 className="w-full"
                 size="lg"
-                onClick={() => navigate('/dashboard')}
+                onClick={() => navigate(isAdmin ? '/auth/callback?admin=true' : '/dashboard')}
                 rightIcon={<ArrowRight className="w-4 h-4" />}
               >
-                Go to Dashboard
+                {isAdmin ? 'Setup Secret Key' : 'Go to Dashboard'}
               </Button>
             </div>
           </div>
@@ -135,7 +140,7 @@ export const VerifyEmailPage: React.FC = () => {
                   </div>
                   <input
                     type="email"
-                    placeholder="Enter your Gmail"
+                    placeholder="Enter your email address"
                     value={emailInput}
                     onChange={(e) => setEmailInput(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder-slate-400 text-xs py-2.5 pl-10 pr-3 focus:outline-none focus:ring-2 focus:border-indigo-500 focus:ring-indigo-500/20"
@@ -163,10 +168,10 @@ export const VerifyEmailPage: React.FC = () => {
               <Button
                 variant="ghost"
                 className="w-full text-slate-600 dark:text-slate-400"
-                onClick={() => navigate('/login')}
+                onClick={() => navigate(isAdmin ? '/admin/login' : '/login')}
                 leftIcon={<ArrowLeft className="w-4 h-4" />}
               >
-                Back to Login
+                {isAdmin ? 'Back to Admin Login' : 'Back to Login'}
               </Button>
             </div>
 

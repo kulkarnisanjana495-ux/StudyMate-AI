@@ -1,43 +1,45 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
   User,
   Mail,
   GraduationCap,
-  Calendar,
   Layers,
   Edit3,
   Save,
   X,
   Camera,
   CheckCircle2,
-  Clock,
   Building,
   Upload,
-  Link as LinkIcon,
+  Trash2,
   KeyRound,
   LogOut,
   Lock,
   Eye,
   EyeOff,
+  ShieldCheck,
+  Clock,
+  BookOpen,
+  Hash,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
-import { updateProfile, uploadAvatar } from '../services/profile/profileService';
+import { deleteAvatar, updateProfile, uploadAvatar } from '../services/profile/profileService';
 import { updatePassword } from '../services/auth/authService';
+import {
+  getStudentAcademicRequest,
+  type LiveQuizStudentAcademicRequest,
+} from '../services/liveQuizArena/liveQuizArenaService';
+import type { ProfileUpdateInput } from '../types/profile';
 import { ProfileAvatar } from '../components/ProfileAvatar';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import { Alert } from '../components/ui/Alert';
 import { Modal } from '../components/ui/Modal';
+import { SignOutConfirmModal } from '../components/ui/SignOutConfirmModal';
 import { BackButton } from '../components/BackButton';
-import { CollegeSelector } from '../components/CollegeSelector';
+import { DepartmentSelector } from '../components/DepartmentSelector';
 import { findCollegeByName } from '../services/college/collegeService';
-import {
-  YEAR_OPTIONS,
-  getSemestersForYear,
-  isSemesterValidForYear,
-  normalizeSemester,
-} from '../constants/academic';
 
 export const ProfilePage: React.FC = () => {
   const { user, profile, refreshProfile, signOut } = useAuth();
@@ -48,6 +50,9 @@ export const ProfilePage: React.FC = () => {
   const [isEditing, setIsEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [deletingPhoto, setDeletingPhoto] = useState(false);
+  const [confirmDeletePhoto, setConfirmDeletePhoto] = useState(false);
+  const [isSignOutModalOpen, setIsSignOutModalOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Change Password Modal State
@@ -59,44 +64,105 @@ export const ProfilePage: React.FC = () => {
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordModalFeedback, setPasswordModalFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
+  // Live Quiz Arena academic request state
+  const [academicRequest, setAcademicRequest] = useState<LiveQuizStudentAcademicRequest | null>(null);
+  const [colleges, setColleges] = useState<Array<{ id: string; name: string; code?: string }>>([]);
+
+  const loadAcademicRequest = useCallback(async () => {
+    if (!user?.id) return;
+    try {
+      const res = await getStudentAcademicRequest();
+      setAcademicRequest(res.request);
+      if (res.colleges) setColleges(res.colleges);
+    } catch {
+      // Ignore if unavailable
+    }
+  }, [user?.id, user?.app_metadata?.account_role]);
+
+  useEffect(() => {
+    void loadAcademicRequest();
+  }, [loadAcademicRequest, profile?.updated_at]);
+
+  // Resolve effective academic display values from profile or Live Quiz Arena request
+  const displayDepartment =
+    profile?.department ||
+    profile?.branch ||
+    academicRequest?.department ||
+    academicRequest?.branch ||
+    '';
+
+  const displayUsn = profile?.usn || academicRequest?.usn || '';
+
+  const displayDivision = profile?.division || academicRequest?.division || '';
+
+  const displayCollegeName =
+    profile?.college_name ||
+    (academicRequest?.college_id
+      ? colleges.find((c) => c.id === academicRequest.college_id)?.name ||
+        findCollegeByName(academicRequest.college_id)?.name ||
+        academicRequest.college_id
+      : '') ||
+    '';
+
+  const displayYear =
+    profile?.year_of_study ||
+    (academicRequest?.year_of_study
+      ? academicRequest.year_of_study.includes('Year')
+        ? academicRequest.year_of_study
+        : `${academicRequest.year_of_study} Year`
+      : '');
+
+  const displaySemester =
+    profile?.semester ||
+    (academicRequest?.semester
+      ? academicRequest.semester.includes('Semester')
+        ? academicRequest.semester
+        : `Semester ${academicRequest.semester}`
+      : '');
+
+  const isAcademicVerified = Boolean(
+    academicRequest
+      ? academicRequest.status === 'approved'
+      : profile?.academic_verified === true
+  );
+
+  const isAcademicRejected =
+    !isAcademicVerified &&
+    (academicRequest?.status === 'rejected' || profile?.academic_status === 'rejected');
+
+  const isAcademicPending =
+    !isAcademicVerified &&
+    !isAcademicRejected &&
+    (academicRequest?.status === 'pending' ||
+      profile?.academic_status === 'pending' ||
+      Boolean(displayDepartment || displayUsn || displayDivision));
+
   // College details for display mode
-  const profileCollegeDetails = profile?.college_name ? findCollegeByName(profile.college_name) : null;
+  const profileCollegeDetails = displayCollegeName ? findCollegeByName(displayCollegeName) : null;
 
   // Form State
   const [name, setName] = useState('');
-  const [collegeName, setCollegeName] = useState('');
-  const [collegeId, setCollegeId] = useState<string | null>(null);
-  const [yearOfStudy, setYearOfStudy] = useState('');
-  const [semester, setSemester] = useState('');
   const [avatarUrlInput, setAvatarUrlInput] = useState('');
-  const [showAvatarUrlField, setShowAvatarUrlField] = useState(false);
+  const [usn, setUsn] = useState('');
+  const [department, setDepartment] = useState('');
+  const [division, setDivision] = useState('');
 
-  // Initialize fields from profile or user
+  // Initialize fields from profile or academicRequest or user
   useEffect(() => {
-    if (profile) {
-      setName(profile.name || user?.user_metadata?.full_name || user?.user_metadata?.name || '');
-      setCollegeName(profile.college_name || '');
-      setCollegeId(profile.college_id || null);
-      const currentYear = profile.year_of_study || '';
-      setYearOfStudy(currentYear);
-
-      const normSem = normalizeSemester(profile.semester);
-      if (currentYear) {
-        if (isSemesterValidForYear(currentYear, normSem)) {
-          setSemester(normSem);
-        } else {
-          setSemester('');
-        }
-      } else {
-        setSemester(normSem);
-      }
-
-      setAvatarUrlInput(profile.avatar_url || '');
+    if (profile || academicRequest) {
+      setName(profile?.name || user?.user_metadata?.full_name || user?.user_metadata?.name || '');
+      setAvatarUrlInput(profile?.avatar_url || '');
+      setUsn(profile?.usn || academicRequest?.usn || '');
+      setDepartment(profile?.department || profile?.branch || academicRequest?.department || academicRequest?.branch || '');
+      setDivision(profile?.division || academicRequest?.division || '');
     } else if (user) {
       setName(user.user_metadata?.full_name || user.user_metadata?.name || user.email?.split('@')[0] || '');
-      setAvatarUrlInput(user.user_metadata?.avatar_url || '');
+      setAvatarUrlInput('');
+      setUsn('');
+      setDepartment('');
+      setDivision('');
     }
-  }, [profile, user]);
+  }, [profile, academicRequest, user]);
 
   // Check URL query param ?edit=true
   useEffect(() => {
@@ -104,18 +170,6 @@ export const ProfilePage: React.FC = () => {
       setIsEditing(true);
     }
   }, [searchParams]);
-
-  /**
-   * Dynamically update Year and reset Semester if no longer valid.
-   * Example: 1st Year (2nd Semester) -> 2nd Year -> semester resets to empty.
-   */
-  const handleYearChange = (newYear: string) => {
-    setYearOfStudy(newYear);
-    const validSemesters = getSemestersForYear(newYear);
-    if (!validSemesters.includes(semester)) {
-      setSemester('');
-    }
-  };
 
   const handleStartEditing = () => {
     setIsEditing(true);
@@ -126,25 +180,12 @@ export const ProfilePage: React.FC = () => {
     setIsEditing(false);
     setSearchParams({});
     setFeedback(null);
-    if (profile) {
-      setName(profile.name || '');
-      setCollegeName(profile.college_name || '');
-      setCollegeId(profile.college_id || null);
-      const currentYear = profile.year_of_study || '';
-      setYearOfStudy(currentYear);
-
-      const normSem = normalizeSemester(profile.semester);
-      if (currentYear) {
-        if (isSemesterValidForYear(currentYear, normSem)) {
-          setSemester(normSem);
-        } else {
-          setSemester('');
-        }
-      } else {
-        setSemester(normSem);
-      }
-
-      setAvatarUrlInput(profile.avatar_url || '');
+    if (profile || academicRequest) {
+      setName(profile?.name || '');
+      setAvatarUrlInput(profile?.avatar_url || '');
+      setUsn(profile?.usn || academicRequest?.usn || '');
+      setDepartment(profile?.department || profile?.branch || academicRequest?.department || academicRequest?.branch || '');
+      setDivision(profile?.division || academicRequest?.division || '');
     }
   };
 
@@ -161,16 +202,23 @@ export const ProfilePage: React.FC = () => {
       setSaving(true);
       setFeedback(null);
 
-      await updateProfile(user.id, {
+      const updateData: ProfileUpdateInput = {
         name: name.trim(),
-        college_name: collegeName.trim() || undefined,
-        college_id: collegeId || undefined,
-        year_of_study: yearOfStudy || undefined,
-        semester: semester || undefined,
-        avatar_url: avatarUrlInput.trim() || undefined,
-      });
+      };
+
+      if (!isAcademicVerified) {
+        if (usn.trim()) updateData.usn = usn.trim().toUpperCase();
+        if (department.trim()) {
+          updateData.department = department.trim();
+          updateData.branch = department.trim();
+        }
+        if (division.trim()) updateData.division = division.trim().toUpperCase();
+      }
+
+      await updateProfile(user.id, updateData);
 
       await refreshProfile();
+      await loadAcademicRequest();
       setFeedback({ type: 'success', message: 'Student profile updated successfully!' });
       setIsEditing(false);
       setSearchParams({});
@@ -231,12 +279,31 @@ export const ProfilePage: React.FC = () => {
         type: 'error',
         message: msg,
       });
-      setShowAvatarUrlField(true);
     } finally {
       setUploadingPhoto(false);
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }
+    }
+  };
+
+  const handleDeleteAvatar = async () => {
+    if (!user) {
+      setFeedback({ type: 'error', message: 'Please sign in before deleting a profile photo.' });
+      return;
+    }
+    try {
+      setDeletingPhoto(true);
+      setFeedback(null);
+      await deleteAvatar(user.id);
+      setAvatarUrlInput('');
+      setConfirmDeletePhoto(false);
+      await refreshProfile();
+      setFeedback({ type: 'success', message: 'Profile photo deleted successfully.' });
+    } catch (err: unknown) {
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Profile photo could not be deleted.' });
+    } finally {
+      setDeletingPhoto(false);
     }
   };
 
@@ -276,9 +343,14 @@ export const ProfilePage: React.FC = () => {
     }
   };
 
-  const handleLogout = async () => {
+  const handleLogout = () => {
+    setIsSignOutModalOpen(true);
+  };
+
+  const handleConfirmSignOut = async () => {
     await signOut();
-    navigate('/login');
+    setIsSignOutModalOpen(false);
+    navigate('/login', { replace: true });
   };
 
   const displayName = profile?.name || user?.user_metadata?.name || user?.email?.split('@')[0] || 'Student';
@@ -288,6 +360,11 @@ export const ProfilePage: React.FC = () => {
   return (
     <div className="max-w-4xl mx-auto space-y-6">
       {/* Back Navigation Button */}
+      <SignOutConfirmModal
+        isOpen={isSignOutModalOpen}
+        onClose={() => setIsSignOutModalOpen(false)}
+        onConfirm={handleConfirmSignOut}
+      />
       <div className="flex items-center justify-start">
         {isEditing ? (
           <BackButton
@@ -310,7 +387,7 @@ export const ProfilePage: React.FC = () => {
             Student Profile
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Manage your verified academic credentials and university affiliations.
+            Manage your email and self-reported academic details.
           </p>
         </div>
 
@@ -364,7 +441,7 @@ export const ProfilePage: React.FC = () => {
             <div className="relative group">
               <ProfileAvatar
                 name={displayName}
-                avatarUrl={profile?.avatar_url || user?.user_metadata?.avatar_url || user?.user_metadata?.picture || avatarUrlInput}
+                avatarUrl={profile?.avatar_url || avatarUrlInput}
                 size="xl"
                 className="border-4 border-white/20 shadow-xl"
               />
@@ -386,6 +463,15 @@ export const ProfilePage: React.FC = () => {
                 )}
               </button>
 
+              {profile?.avatar_url && <button
+                type="button"
+                onClick={() => { setFeedback(null); setConfirmDeletePhoto(true); }}
+                disabled={uploadingPhoto || deletingPhoto}
+                className="absolute -right-1 -bottom-1 z-10 w-8 h-8 rounded-full inline-flex items-center justify-center bg-white text-rose-600 shadow-md border border-rose-100 hover:bg-rose-50 disabled:opacity-60"
+                title="Delete profile photo"
+                aria-label="Delete profile photo"
+              ><Trash2 className="w-4 h-4" /></button>}
+
               <input
                 ref={fileInputRef}
                 type="file"
@@ -403,20 +489,21 @@ export const ProfilePage: React.FC = () => {
                 </h2>
                 {isEmailVerified && (
                   <span
-                    title="Verified University Student"
+                    title="Verified Email Account"
                     className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/30"
                   >
                     <CheckCircle2 className="w-3 h-3 text-emerald-300" />
-                    Verified
+                    Email Verified
                   </span>
                 )}
+                {!isEmailVerified && <span>Email Not Verified</span>}
               </div>
               <p className="text-xs text-indigo-200 flex items-center justify-center sm:justify-start gap-1.5">
                 <Mail className="w-3.5 h-3.5 opacity-80" />
                 <span>{displayEmail}</span>
               </p>
               <p className="text-[11px] text-indigo-300/80">
-                {profile?.college_name || 'College not registered'} • {profile?.year_of_study || 'Year not set'}
+                {displayCollegeName || 'College not registered'} • {displayYear || 'Year not set'}
               </p>
             </div>
           </div>
@@ -444,97 +531,63 @@ export const ProfilePage: React.FC = () => {
                   value={displayEmail}
                   disabled
                   leftIcon={<Mail className="w-4 h-4" />}
-                  helperText="Registered email address is managed via Supabase Auth."
+                  helperText="Your registered email address is used to sign in."
                 />
 
-                {/* College Name - Searchable Engineering College Selector */}
-                <div className="md:col-span-2">
-                  <CollegeSelector
-                    label="College Name"
-                    required
-                    value={collegeName}
-                    collegeId={collegeId}
-                    onChange={(selectedName, selectedId) => {
-                      setCollegeName(selectedName);
-                      setCollegeId(selectedId || null);
-                    }}
-                    helperText="Select your engineering institution from the official AISHE directory. You can search by college name, abbreviation (e.g., BEC, RV), city (e.g., Bengaluru, Belgaum), or state."
+                {/* Department */}
+                <div>
+                  <DepartmentSelector
+                    label="Department"
+                    value={department}
+                    disabled={isAcademicVerified}
+                    onChange={(nextDept) => setDepartment(nextDept)}
+                    placeholder="Search or select your department"
+                    customPlaceholder="Enter your department name"
+                    helperText={isAcademicVerified ? 'Locked for Live Quiz participation.' : 'Search your department or select Other / Custom Department.'}
                   />
                 </div>
+                {/* USN */}
+                <Input
+                  label="University Seat Number (USN)"
+                  placeholder="Enter your USN"
+                  value={usn}
+                  disabled={isAcademicVerified}
+                  onChange={(e) => setUsn(e.target.value.toUpperCase())}
+                  leftIcon={<Hash className="w-4 h-4" />}
+                  helperText={isAcademicVerified ? 'Locked for Live Quiz participation.' : 'Enter your official university USN.'}
+                />
 
-                {/* Year of Study */}
+                {/* Division */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Year of Study
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Division / Section
                   </label>
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                      <GraduationCap className="w-4 h-4" />
-                    </div>
-                    <select
-                      id="year-of-study-select"
-                      value={yearOfStudy}
-                      onChange={(e) => handleYearChange(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-sm py-2.5 pl-10 pr-3 focus:outline-none focus:ring-2 focus:border-indigo-500 focus:ring-indigo-500/20"
-                    >
-                      <option value="">Select current year</option>
-                      {YEAR_OPTIONS.map((yr) => (
-                        <option key={yr} value={yr}>
-                          {yr}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <select
+                    value={division}
+                    disabled={isAcademicVerified}
+                    onChange={(e) => setDivision(e.target.value.toUpperCase())}
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-60"
+                  >
+                    <option value="">Select your division</option>
+                    <option value="A">Division A</option>
+                    <option value="B">Division B</option>
+                    <option value="C">Division C</option>
+                    <option value="D">Division D</option>
+                  </select>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    {isAcademicVerified ? 'Locked for Live Quiz participation.' : 'Select your class section.'}
+                  </p>
                 </div>
 
-                {/* Semester (Dynamically depends on selected Year of Study) */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Semester
-                  </label>
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                      <Layers className="w-4 h-4" />
-                    </div>
-                    <select
-                      id="semester-select"
-                      value={semester}
-                      onChange={(e) => setSemester(e.target.value)}
-                      disabled={!yearOfStudy}
-                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-sm py-2.5 pl-10 pr-3 focus:outline-none focus:ring-2 focus:border-indigo-500 focus:ring-indigo-500/20 disabled:opacity-60 disabled:cursor-not-allowed"
-                    >
-                      <option value="">
-                        {yearOfStudy ? 'Select current semester' : 'Select year of study first'}
-                      </option>
-                      {getSemestersForYear(yearOfStudy).map((sem) => (
-                        <option key={sem} value={sem}>
-                          {sem}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {!yearOfStudy && (
-                    <p className="mt-1 text-[11px] text-slate-400">
-                      Select your Year of Study to see available semesters.
-                    </p>
-                  )}
+                <div className="md:col-span-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-4 text-xs leading-relaxed text-indigo-900 dark:border-indigo-900/50 dark:bg-indigo-950/30 dark:text-indigo-200">
+                  {isAcademicVerified
+                    ? 'Cohort details are locked for Live Quiz participation.'
+                    : 'Academic details are self-reported. Request cohort enrollment separately in Live Quiz Arena.'}
                 </div>
 
-                {/* Avatar URL or Upload Helper */}
+                {/* Avatar Upload */}
                 <div className="md:col-span-2 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Avatar Photo
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setShowAvatarUrlField((prev) => !prev)}
-                      className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
-                    >
-                      <LinkIcon className="w-3 h-3" />
-                      {showAvatarUrlField ? 'Hide URL input' : 'Enter Image URL directly'}
-                    </button>
-                  </div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Avatar Photo</label>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
@@ -552,15 +605,6 @@ export const ProfilePage: React.FC = () => {
                     </span>
                   </div>
 
-                  {showAvatarUrlField && (
-                    <Input
-                      placeholder="https://example.com/avatar.jpg"
-                      value={avatarUrlInput}
-                      onChange={(e) => setAvatarUrlInput(e.target.value)}
-                      leftIcon={<LinkIcon className="w-4 h-4" />}
-                      helperText="Direct public image URL to be saved in public.profiles.avatar_url"
-                    />
-                  )}
                 </div>
               </div>
 
@@ -589,6 +633,46 @@ export const ProfilePage: React.FC = () => {
             /* View Details */
             <div className="space-y-6">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Live Quiz enrollment */}
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 space-y-2 md:col-span-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                      <ShieldCheck className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400" />
+                      <span>Live Quiz enrollment</span>
+                    </div>
+                    {isAcademicVerified ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-3 py-1 rounded-full border border-emerald-200 dark:border-emerald-800">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        Live Quiz cohort enrolled
+                      </span>
+                    ) : isAcademicPending ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 px-3 py-1 rounded-full border border-amber-200 dark:border-amber-800">
+                        <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                        Live Quiz enrollment: Pending Approval
+                      </span>
+                    ) : isAcademicRejected ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 px-3 py-1 rounded-full border border-red-200 dark:border-red-800">
+                        <X className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                        Live Quiz enrollment: Rejected
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-full border border-slate-300 dark:border-slate-700">
+                        <Clock className="w-3.5 h-3.5 text-slate-400" />
+                        Academic Details Not Submitted
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {isAcademicVerified
+                      ? 'Enrollment is active. Quiz cohort fields are locked during participation.'
+                      : isAcademicPending
+                        ? 'Open Live Quiz Arena to select a host for enrollment. This does not affect account access.'
+                        : isAcademicRejected
+                          ? `Your enrollment request was declined: ${academicRequest?.rejection_reason || profile?.academic_rejection_reason || 'Information could not be verified'}. Please update your details and resubmit.`
+                          : 'Your academic details are self-reported.'}
+                  </p>
+                </div>
+
                 {/* Full Name */}
                 <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 space-y-1">
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
@@ -625,7 +709,7 @@ export const ProfilePage: React.FC = () => {
                     )}
                   </div>
                   <p className="text-base font-bold text-slate-900 dark:text-white">
-                    {profile?.college_name || (
+                    {displayCollegeName || (
                       <span className="text-slate-400 dark:text-slate-500 text-sm italic font-normal">
                         No college added yet
                       </span>
@@ -640,6 +724,62 @@ export const ProfilePage: React.FC = () => {
                   )}
                 </div>
 
+                {/* Department */}
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                      <BookOpen className="w-3.5 h-3.5 text-indigo-500" />
+                      <span>Department</span>
+                    </div>
+                    {displayDepartment && (
+                      <span
+                        className={`text-[10px] font-medium px-2 py-0.5 rounded border ${
+                          isAcademicVerified
+                            ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200/50 dark:border-emerald-900/50'
+                            : 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border-amber-200/50 dark:border-amber-900/50'
+                        }`}
+                      >
+                        {isAcademicVerified ? 'Cohort enrolled' : 'Self-reported'}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-base font-bold text-slate-900 dark:text-white">
+                    {displayDepartment || (
+                      <span className="text-slate-400 dark:text-slate-500 text-sm italic font-normal">
+                        Not specified
+                      </span>
+                    )}
+                  </p>
+                </div>
+
+                {/* USN */}
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                      <Hash className="w-3.5 h-3.5 text-indigo-500" />
+                      <span>University Seat Number (USN)</span>
+                    </div>
+                    {displayUsn && (
+                      <span
+                        className={`text-[10px] font-medium px-2 py-0.5 rounded border ${
+                          isAcademicVerified
+                            ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200/50 dark:border-emerald-900/50'
+                            : 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border-amber-200/50 dark:border-amber-900/50'
+                        }`}
+                      >
+                        {isAcademicVerified ? 'Cohort enrolled' : 'Self-reported'}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-base font-bold font-mono text-slate-900 dark:text-white">
+                    {displayUsn || (
+                      <span className="text-slate-400 dark:text-slate-500 text-sm italic font-normal">
+                        Not assigned
+                      </span>
+                    )}
+                  </p>
+                </div>
+
                 {/* Year of Study */}
                 <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 space-y-1">
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
@@ -647,7 +787,7 @@ export const ProfilePage: React.FC = () => {
                     <span>Year of Study</span>
                   </div>
                   <p className="text-base font-bold text-slate-900 dark:text-white">
-                    {profile?.year_of_study || (
+                    {displayYear || (
                       <span className="text-slate-400 dark:text-slate-500 text-sm italic font-normal">
                         Not specified
                       </span>
@@ -662,7 +802,7 @@ export const ProfilePage: React.FC = () => {
                     <span>Current Semester</span>
                   </div>
                   <p className="text-base font-bold text-slate-900 dark:text-white">
-                    {profile?.semester || (
+                    {displaySemester || (
                       <span className="text-slate-400 dark:text-slate-500 text-sm italic font-normal">
                         Not specified
                       </span>
@@ -670,41 +810,62 @@ export const ProfilePage: React.FC = () => {
                   </p>
                 </div>
 
-                {/* Account Security & UID */}
+                {/* Division */}
                 <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 space-y-1">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
-                    <Clock className="w-3.5 h-3.5" />
-                    <span>User Identifier</span>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                      <Layers className="w-3.5 h-3.5 text-indigo-500" />
+                      <span>Division / Section</span>
+                    </div>
+                    {displayDivision && (
+                      <span
+                        className={`text-[10px] font-medium px-2 py-0.5 rounded border ${
+                          isAcademicVerified
+                            ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200/50 dark:border-emerald-900/50'
+                            : 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border-amber-200/50 dark:border-amber-900/50'
+                        }`}
+                      >
+                        {isAcademicVerified ? 'Cohort enrolled' : 'Self-reported'}
+                      </span>
+                    )}
                   </div>
-                  <p className="text-xs font-mono text-slate-600 dark:text-slate-300 truncate">
-                    {user?.id}
+                  <p className="text-base font-bold text-slate-900 dark:text-white">
+                    {displayDivision ? `Division ${displayDivision}` : (
+                      <span className="text-slate-400 dark:text-slate-500 text-sm italic font-normal">
+                        Not specified
+                      </span>
+                    )}
                   </p>
                 </div>
+
               </div>
 
-              {/* RLS Security Assurance Note */}
-              <div className="p-4 rounded-2xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-100 dark:border-indigo-900/30 text-xs text-slate-600 dark:text-slate-400 flex items-start gap-3">
-                <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-semibold text-slate-800 dark:text-slate-200">
-                    Row Level Security (RLS) Active
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed">
-                    Your profile data in <code className="font-mono text-indigo-600 dark:text-indigo-400">public.profiles</code> is strictly protected. Only your authenticated user account can view or update these records.
-                  </p>
-                </div>
-              </div>
             </div>
           )}
         </div>
       </div>
+
+      <Modal
+        isOpen={confirmDeletePhoto}
+        onClose={() => !deletingPhoto && setConfirmDeletePhoto(false)}
+        title="Delete this profile photo?"
+        description="The image will be permanently removed from Storage and your profile photo will be cleared."
+        maxWidth="sm"
+      >
+        <div className="flex justify-end gap-2 pt-2">
+          <Button type="button" variant="outline" disabled={deletingPhoto} onClick={() => setConfirmDeletePhoto(false)}>Cancel</Button>
+          <Button type="button" variant="danger" isLoading={deletingPhoto} leftIcon={<Trash2 className="w-4 h-4" />} onClick={() => void handleDeleteAvatar()}>Delete photo</Button>
+        </div>
+      </Modal>
+
+
 
       {/* Change Password Modal */}
       <Modal
         isOpen={isPasswordModalOpen}
         onClose={() => setIsPasswordModalOpen(false)}
         title="Change Password"
-        description="Update your StudyMate account password securely via Supabase Auth."
+        description="Change the password you use to sign in to StudyMate AI."
       >
         <form onSubmit={handlePasswordChange} className="space-y-4 pt-2">
           {passwordModalFeedback && (
@@ -789,6 +950,8 @@ export const ProfilePage: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+
     </div>
   );
 };

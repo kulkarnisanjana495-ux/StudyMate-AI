@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "katex/dist/katex.min.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -12,5 +13,26 @@
   body {
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }
+
+  /* Fullscreen exam styles: ensure light/dark background and proper scrolling */
+  :fullscreen,
+  :-webkit-full-screen {
+    background-color: #f8fafc;
+    color: #0f172a;
+    width: 100vw;
+    height: 100vh;
+    min-height: 100vh;
+    overflow-y: auto;
+  }
+
+  html.dark:fullscreen,
+  html.dark:-webkit-full-screen {
+    background-color: #020617;
+    color: #f1f5f9;
+  }
 }
 
+/* Preserve the custom timetable picker without changing other file inputs. */
+.exam-file-picker input[type="file"].hidden {
+  display: none !important;
+}

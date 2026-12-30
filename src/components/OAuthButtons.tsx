@@ -4,9 +4,10 @@ import { Alert } from './ui/Alert';
 
 interface OAuthButtonsProps {
   onError?: (err: string) => void;
+  next?: string;
 }
 
-export const OAuthButtons: React.FC<OAuthButtonsProps> = ({ onError }) => {
+export const OAuthButtons: React.FC<OAuthButtonsProps> = ({ onError, next }) => {
   const [loadingProvider, setLoadingProvider] = useState<'google' | 'github' | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -14,7 +15,7 @@ export const OAuthButtons: React.FC<OAuthButtonsProps> = ({ onError }) => {
     try {
       setLocalError(null);
       setLoadingProvider('google');
-      await signInWithGoogle();
+      await signInWithGoogle(next);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Google sign-in could not be completed. Please try again.';
       setLocalError(msg);
@@ -28,7 +29,7 @@ export const OAuthButtons: React.FC<OAuthButtonsProps> = ({ onError }) => {
     try {
       setLocalError(null);
       setLoadingProvider('github');
-      await signInWithGithub();
+      await signInWithGithub(next);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'GitHub sign-in could not be completed. Please try again.';
       setLocalError(msg);

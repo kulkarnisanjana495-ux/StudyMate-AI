@@ -25,7 +25,11 @@ export const SignupPage: React.FC = () => {
 
   React.useEffect(() => {
     if (user) {
-      const isEmailUnconfirmed = user.app_metadata?.provider === 'email' && !user.email_confirmed_at;
+      if (user.app_metadata?.account_role === 'admin') {
+        navigate('/live-quiz-arena/admin', { replace: true });
+        return;
+      }
+      const isEmailUnconfirmed = !user.email_confirmed_at;
       if (!isEmailUnconfirmed) {
         if (profile && !isProfileComplete(profile)) {
           navigate('/complete-profile', { replace: true });
@@ -134,7 +138,7 @@ export const SignupPage: React.FC = () => {
         <form onSubmit={handleSubmit} className="space-y-4">
           <Input
             label="Full Name"
-            placeholder="Enter your name"
+            placeholder="Enter your full name"
             value={fullName}
             onChange={(e) => setFullName(e.target.value)}
             leftIcon={<User className="w-4 h-4" />}
@@ -145,7 +149,7 @@ export const SignupPage: React.FC = () => {
           <Input
             label="Email"
             type="email"
-            placeholder="Enter your email"
+            placeholder="Enter your email address"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             leftIcon={<Mail className="w-4 h-4" />}
@@ -193,7 +197,7 @@ export const SignupPage: React.FC = () => {
               </div>
               <input
                 type={showConfirmPassword ? 'text' : 'password'}
-                placeholder="Confirm your password"
+                placeholder="Re-enter your password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 required

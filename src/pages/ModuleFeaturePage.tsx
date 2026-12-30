@@ -1,26 +1,17 @@
 import React from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { Navigate, useParams, useNavigate } from 'react-router-dom';
 import {
   FileText,
-  Bot,
-  HelpCircle,
   Award,
-  BookOpenCheck,
-  CalendarCheck,
-  Zap,
-  FileSearch,
-  Briefcase,
   TrendingUp,
   Sparkles,
   CheckCircle2,
-  Clock,
-  ArrowRight,
-  BookOpen,
   GraduationCap,
 } from 'lucide-react';
 import { BackButton } from '../components/BackButton';
 import { useAuth } from '../hooks/useAuth';
 import { Button } from '../components/ui/Button';
+import { AITutorPage } from './AITutorPage';
 
 interface ModuleDetails {
   id: string;
@@ -34,9 +25,9 @@ interface ModuleDetails {
 }
 
 const MODULE_REGISTRY: Record<string, ModuleDetails> = {
-  'pdf-learning': {
-    id: 'pdf-learning',
-    title: 'AI PDF Learning',
+  'ai-tutor': {
+    id: 'ai-tutor',
+    title: 'AI Tutor',
     tagline: 'Interactive concept breakdown from syllabus & textbooks',
     category: 'Academic Core',
     icon: FileText,
@@ -49,38 +40,6 @@ const MODULE_REGISTRY: Record<string, ModuleDetails> = {
       'Direct citations mapped back to textbook page numbers',
     ],
     sampleActions: ['Upload Chapter PDF', 'Ask question from document', 'Generate 1-page summary'],
-  },
-  'ai-tutor': {
-    id: 'ai-tutor',
-    title: 'AI Tutor',
-    tagline: 'Conversational academic mentor aligned with your curriculum',
-    category: 'Academic Core',
-    icon: Bot,
-    overview:
-      'A dedicated 24/7 academic tutor customized for your college branch and current semester. Explains complex algorithms, derivations, and theoretical proofs with step-by-step guidance.',
-    keyFeatures: [
-      'Socratic dialogue teaching style for deep understanding',
-      'Mathematical LaTeX rendering & code snippet execution',
-      'Branch-specific terminology (CS, Mech, EC, Civil, EE, Medical, Law)',
-      'Adaptive pacing based on your verified grasp of prerequisites',
-    ],
-    sampleActions: ['Start chat session', 'Explain difficult theorem', 'Debug code implementation'],
-  },
-  'question-generator': {
-    id: 'question-generator',
-    title: 'AI Question Generator',
-    tagline: 'University-standard exam questions with model answers',
-    category: 'Exam Prep',
-    icon: HelpCircle,
-    overview:
-      'Simulate authentic semester question papers. Generates Bloom-taxonomy-aligned 2-mark definitions, 5-mark short answers, and 10-mark essay/derivation questions matching your syllabus.',
-    keyFeatures: [
-      'Configurable mark weightage (2, 5, 8, 10, 16 marks)',
-      'Full model answer schemes with step marking rubrics',
-      'Bloom’s taxonomy filters (Remember, Understand, Apply, Analyze)',
-      'Exportable to formatted PDF for offline practice',
-    ],
-    sampleActions: ['Generate 10-mark questions', 'Create unit test paper', 'View evaluation rubric'],
   },
   quiz: {
     id: 'quiz',
@@ -114,86 +73,6 @@ const MODULE_REGISTRY: Record<string, ModuleDetails> = {
     ],
     sampleActions: ['Launch timed mock test', 'Review previous scorecards', 'Analyze time per question'],
   },
-  'exam-prep': {
-    id: 'exam-prep',
-    title: 'Exam Preparation',
-    tagline: 'Comprehensive chapter revisions & formula cheat sheets',
-    category: 'Readiness',
-    icon: BookOpenCheck,
-    overview:
-      'A structured readiness cockpit designed for the 2 weeks leading up to finals. Curates essential definitions, high-frequency derivations, and critical diagrams.',
-    keyFeatures: [
-      'High-weightage topic heatmaps based on past trends',
-      'Formula sheets & key theorem flashcards',
-      'Must-solve problem sets per subject module',
-      'Checklist tracking of completed syllabus units',
-    ],
-    sampleActions: ['View high-weightage topics', 'Download formula cheat sheet', 'Track syllabus checklist'],
-  },
-  'study-planner': {
-    id: 'study-planner',
-    title: 'Study Planner',
-    tagline: 'Dynamic timetable schedules synchronized with exam dates',
-    category: 'Organization',
-    icon: CalendarCheck,
-    overview:
-      'AI-generated study schedules that adapt to your remaining days before university exams. Automatically balances difficult subjects with revision breaks.',
-    keyFeatures: [
-      'Exam date countdown & daily study targets',
-      'Dynamic rescheduling if you fall behind on a day',
-      'Pomodoro interval optimization for high focus',
-      'Calendar export (iCal, Google Calendar integration ready)',
-    ],
-    sampleActions: ['Set exam date', 'Regenerate weekly plan', 'Mark today’s goals done'],
-  },
-  revision: {
-    id: 'revision',
-    title: 'Last-Minute Revision',
-    tagline: 'High-speed concept recap for the night before exams',
-    category: 'Speed Revision',
-    icon: Zap,
-    overview:
-      'Condensed 5-minute flash recaps for rapid memory triggering before stepping into the exam room. Distills entire 5-unit subjects down to essential points.',
-    keyFeatures: [
-      'Bullet-point memory anchors for every unit',
-      'Common pitfalls and mistakes to avoid in answers',
-      'Key definitions in exact university wording',
-      'Rapid audio summary mode for on-the-go review',
-    ],
-    sampleActions: ['Open 5-minute unit recap', 'Review common mistakes', 'Scan key formulas'],
-  },
-  'pyq-analyzer': {
-    id: 'pyq-analyzer',
-    title: 'Previous-Year Analyzer',
-    tagline: 'Trend analysis of past 5-10 years university question papers',
-    category: 'Pattern Analysis',
-    icon: FileSearch,
-    overview:
-      'Identifies the exact questions and topics repeated most frequently across university exam seasons. Prioritize study hours on topics guaranteed to appear.',
-    keyFeatures: [
-      'Frequency ranking of recurring exam questions',
-      'Year-by-year topic distribution bar charts',
-      'Paper pattern anomaly detection',
-      'Direct links from PYQ to recommended textbook solutions',
-    ],
-    sampleActions: ['Analyze 5-year paper trends', 'View top 20 repeated questions', 'Filter by university board'],
-  },
-  aptitude: {
-    id: 'aptitude',
-    title: 'Aptitude Practice',
-    tagline: 'Quantitative, logical reasoning, and verbal aptitude prep',
-    category: 'Placement & Career',
-    icon: Briefcase,
-    overview:
-      'Prepare for campus placements and competitive entrance exams. Practice quantitative tricks, data interpretation, logical puzzles, and verbal reasoning.',
-    keyFeatures: [
-      'Speed math shortcuts and mental calculation drills',
-      'Topic coverage: Time & Work, P&C, Probability, Syllogisms',
-      'Company-specific test patterns (TCS, Infosys, Wipro, Amazon, etc.)',
-      'Detailed solution methods with alternate shortcut approaches',
-    ],
-    sampleActions: ['Practice Quant questions', 'Solve Logical puzzle', 'Take 20-min placement test'],
-  },
   analytics: {
     id: 'analytics',
     title: 'Progress & Analytics',
@@ -216,6 +95,11 @@ export const ModuleFeaturePage: React.FC = () => {
   const { moduleId } = useParams<{ moduleId: string }>();
   const navigate = useNavigate();
   const { profile } = useAuth();
+
+  if (moduleId === 'ai-tutor') return <AITutorPage />;
+  if (['question-generator', 'revision', 'pyq-analyzer'].includes(moduleId || '')) {
+    return <Navigate to="/dashboard" replace />;
+  }
 
   const moduleData: ModuleDetails =
     (moduleId && MODULE_REGISTRY[moduleId]) || {

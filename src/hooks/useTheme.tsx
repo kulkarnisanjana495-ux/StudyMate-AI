@@ -1,6 +1,12 @@
 import React, { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import {
+  THEME_STORAGE_KEY,
+  applyThemeToDocument,
+  getInitialTheme,
+  type Theme,
+} from './themeStorage';
 
-export type Theme = 'light' | 'dark';
+export { THEME_STORAGE_KEY, applyThemeToDocument, getInitialTheme, type Theme };
 
 interface ThemeContextType {
   theme: Theme;
@@ -8,35 +14,7 @@ interface ThemeContextType {
   setTheme: (t: Theme) => void;
 }
 
-const THEME_STORAGE_KEY = 'studymate-theme';
-
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
-
-function getInitialTheme(): Theme {
-  if (typeof window !== 'undefined') {
-    try {
-      const saved =
-        localStorage.getItem(THEME_STORAGE_KEY) ||
-        localStorage.getItem('studymate_theme');
-      if (saved === 'dark' || saved === 'light') {
-        return saved;
-      }
-      if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-        return 'dark';
-      }
-    } catch {
-      // Ignore storage access errors
-    }
-  }
-  return 'light';
-}
-
-function applyThemeToDocument(theme: Theme) {
-  if (typeof document === 'undefined') return;
-  const root = document.documentElement;
-  const isDark = theme === 'dark';
-  root.classList.toggle('dark', isDark);
-}
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<Theme>(getInitialTheme);

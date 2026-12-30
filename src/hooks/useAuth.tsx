@@ -1,18 +1,34 @@
-import React, { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
+import {startReminders} from '../lib/reminderScheduler';
+import { disconnectDevice, syncDeviceOwner } from '../lib/studyPush';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
 import {
   supabase,
   isSupabaseConfigured,
   subscribeToConfigChanges,
 } from '../lib/supabase';
 import { fetchProfile } from '../services/profile/profileService';
+import {
+  broadcastCrossTabLogout,
+  clearPersistedInactivityClock,
+  clearSensitiveClientAuthStorage,
+  isSupabaseSessionExpired,
+  storePendingInactivityNotice,
+  type LogoutReason,
+} from '../services/auth/inactivityManager';
 import type { User, Session, AuthState } from '../types/auth';
 import type { Profile } from '../types/profile';
 
+export interface SignOutOptions {
+  reason?: LogoutReason;
+  skipRemote?: boolean;
+}
+
 interface AuthContextType extends AuthState {
   refreshProfile: () => Promise<void>;
-  signOut: () => Promise<void>;
+  signOut: (options?: SignOutOptions) => Promise<void>;
   passwordRecoveryActive: boolean;
   clearPasswordRecoveryFlag: () => void;
+  sessionSignInNonce: number;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -23,13 +39,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [isConfigured, setIsConfigured] = useState<boolean>(isSupabaseConfigured());
-  const [error, setError] = useState<string | null>(null);
   const [passwordRecoveryActive, setPasswordRecoveryActive] = useState<boolean>(false);
+  const reminderUser = passwordRecoveryActive || user?.app_metadata?.account_role === 'admin' ? undefined : user?.id;
+  useEffect(() => {
+    if (loading || !isConfigured) return;
+    void syncDeviceOwner(reminderUser).catch(() => {});
+    if (reminderUser) return startReminders(reminderUser);
+  }, [loading, isConfigured, reminderUser]);
+
+  const [error, setError] = useState<string | null>(null);
+  const [sessionSignInNonce, setSessionSignInNonce] = useState<number>(0);
+  const activeUserIdRef = useRef<string | null>(null);
 
   const loadProfileForUser = useCallback(async (currentUser: User | null | undefined) => {
     if (!currentUser?.id) return;
 
     try {
+      // Admin accounts do not have student-specific profiles (USN, year of study, etc.)
+      const isAdmin = currentUser.app_metadata?.account_role === 'admin';
+      if (isAdmin) {
+        const metaName =
+          currentUser.user_metadata?.full_name ||
+          currentUser.user_metadata?.name ||
+          (currentUser.email ? currentUser.email.split('@')[0] : 'Administrator');
+
+        setProfile({
+          id: currentUser.id,
+          name: metaName,
+          college_name: currentUser.user_metadata?.college_name || null,
+          college_id: currentUser.user_metadata?.college_id || null,
+          year_of_study: null,
+          semester: null,
+          email: currentUser.email || null,
+          avatar_url: null,
+        });
+        return;
+      }
+
       const fetched = await fetchProfile(currentUser.id);
       if (fetched) {
         setProfile(fetched);
@@ -47,15 +93,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           year_of_study: null,
           semester: null,
           email: currentUser.email || null,
-          avatar_url:
-            currentUser.user_metadata?.avatar_url ||
-            currentUser.user_metadata?.picture ||
-            null,
+          avatar_url: null,
         });
 
         // Retry profile fetch after 1.5s in case DB trigger is asynchronous
         setTimeout(async () => {
-          if (currentUser?.id) {
+          if (currentUser?.id && currentUser.app_metadata?.account_role !== 'admin') {
             const recheck = await fetchProfile(currentUser.id);
             if (recheck) setProfile(recheck);
           }
@@ -69,6 +112,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshProfile = useCallback(async () => {
     if (!user?.id) return;
     try {
+      if (user.app_metadata?.account_role === 'admin') {
+        const metaName =
+          user.user_metadata?.full_name ||
+          user.user_metadata?.name ||
+          (user.email ? user.email.split('@')[0] : 'Administrator');
+
+        setProfile({
+          id: user.id,
+          name: metaName,
+          college_name: user.user_metadata?.college_name || null,
+          college_id: user.user_metadata?.college_id || null,
+          year_of_study: null,
+          semester: null,
+          email: user.email || null,
+          avatar_url: null,
+        });
+        return;
+      }
+
       const updated = await fetchProfile(user.id);
       if (updated) {
         setProfile(updated);
@@ -101,8 +163,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (isMounted) setError(sessionError?.message || 'Session error');
         }
 
-        const currentSession = data?.session ?? null;
+        let currentSession = data?.session ?? null;
+        if (currentSession && isSupabaseSessionExpired(currentSession)) {
+          try {
+            const refreshed = await supabase.auth.refreshSession();
+            if (!refreshed.error && refreshed.data?.session && !isSupabaseSessionExpired(refreshed.data.session)) {
+              currentSession = refreshed.data.session;
+            } else {
+              await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+              clearSensitiveClientAuthStorage();
+              clearPersistedInactivityClock();
+              currentSession = null;
+            }
+          } catch {
+            await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+            clearSensitiveClientAuthStorage();
+            clearPersistedInactivityClock();
+            currentSession = null;
+          }
+        }
+
         if (isMounted) {
+          activeUserIdRef.current = currentSession?.user?.id ?? null;
           setSession(currentSession);
           setUser(currentSession?.user ?? null);
         }
@@ -128,6 +210,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!isMounted) return;
 
       const safeSession = newSession ?? null;
+      const previousUserId = activeUserIdRef.current;
+      activeUserIdRef.current = safeSession?.user?.id ?? null;
+
       setSession(safeSession);
       setUser(safeSession?.user ?? null);
 
@@ -135,12 +220,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setPasswordRecoveryActive(true);
       }
 
-      if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+      if (event === 'SIGNED_IN') {
+        if (!previousUserId && safeSession?.user) {
+          setSessionSignInNonce((prev) => prev + 1);
+        }
+        if (safeSession?.user) {
+          await loadProfileForUser(safeSession.user);
+        }
+      } else if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
         if (safeSession?.user) {
           await loadProfileForUser(safeSession.user);
         }
       } else if (event === 'SIGNED_OUT') {
+        clearSensitiveClientAuthStorage();
         setProfile(null);
+        setPasswordRecoveryActive(false);
       }
 
       setLoading(false);
@@ -152,14 +246,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [loadProfileForUser, isConfigured]);
 
-  const signOut = useCallback(async () => {
+  const signOut = useCallback(async (options?: SignOutOptions) => {
     try {
-      await supabase.auth.signOut();
+      const owner = activeUserIdRef.current;
+      if (owner) {
+        // Notification cleanup must never block session revocation indefinitely.
+        await Promise.race([disconnectDevice(owner).catch(() => {}), new Promise(resolve => setTimeout(resolve, 1500))]);
+      }
+      if (!options?.skipRemote) {
+        const { error: signOutError } = await supabase.auth.signOut();
+        if (signOutError) {
+          await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+        }
+      } else {
+        await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+      }
+    } catch (err) {
+      console.error('Sign out error:', err);
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+    } finally {
+      activeUserIdRef.current = null;
+      clearSensitiveClientAuthStorage();
+      clearPersistedInactivityClock();
+      if (options?.reason === 'inactivity') {
+        storePendingInactivityNotice();
+      }
+      if (!options?.skipRemote) {
+        broadcastCrossTabLogout(options?.reason ?? 'manual');
+      }
       setUser(null);
       setSession(null);
       setProfile(null);
-    } catch (err) {
-      console.error('Sign out error:', err);
+      setPasswordRecoveryActive(false);
     }
   }, []);
 
@@ -180,6 +298,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signOut,
         passwordRecoveryActive,
         clearPasswordRecoveryFlag,
+        sessionSignInNonce,
       }}
     >
       {children}

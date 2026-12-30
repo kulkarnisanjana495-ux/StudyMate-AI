@@ -1,0 +1,241 @@
+import {shareUrl,checkShareOrigin} from '../../services/pdfLearning/shareUrl';
+import {createPortal} from 'react-dom';
+import {createShareLink,editSharedTurn} from '../../services/pdfLearning/questionService';
+import type {PdfDocument} from '../../services/pdfLearning/pdfLearningService';
+import {PdfOriginalDiagram} from './PdfOriginalDiagram';
+import React,{useEffect,useState} from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import rehypeHighlight from 'rehype-highlight';
+import 'katex/dist/katex.min.css';
+import './studyAnswer.css';
+import {splitPdfAnswerForDisplay} from '../../../server/pdfLearning/answerFormat';
+import {copyText} from '../../services/pdfLearning/copyAnswer';
+import type {PdfQuestionHistory as Turn} from '../../services/pdfLearning/questionService';
+import {chatId} from '../../services/pdfLearning/conversations';
+import {supabase} from '../../lib/supabase';
+
+export function Markdown({text}:{text:string}) {
+  return <div className="study-answer"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm,remarkMath]}
+    rehypePlugins={[[rehypeKatex,{trust:false,throwOnError:false,maxExpand:500}],rehypeHighlight]}
+    components={{img:()=>null,a:({children})=><span>{children}</span>,
+      table:({children})=><div style={{overflowX:'auto'}}><table style={{borderCollapse:'collapse'}}>{children}</table></div>,
+      td:({children})=><td style={{border:'1px solid #94a3b8',padding:'6px'}}>{children}</td>,
+      th:({children})=><th style={{border:'1px solid #94a3b8',padding:'6px'}}>{children}</th>}}>{text}</ReactMarkdown></div>;
+}
+
+export function StudyAnswer({answer}:{answer:string}){
+  const parts=splitPdfAnswerForDisplay(answer);
+  return <><Markdown text={parts.answer}/>{parts.marksDistribution && <details>
+    <summary className="cursor-pointer font-semibold">Suggested exam marks distribution</summary>
+    <Markdown text={parts.marksDistribution}/>
+  </details>}</>;
+}
+
+function CopyButtons({item}:{item:Pick<Turn,'answer'|'source_pages'>}){
+  const [notice,setNotice]=useState('');
+  useEffect(()=>{if(notice){const timeout=setTimeout(()=>setNotice(''),3500);return ()=>clearTimeout(timeout)}},[notice]);
+  async function copy(pages:boolean){
+    const text=copyText(item,pages);
+    try{
+      if(typeof ClipboardItem!=='undefined' && navigator.clipboard?.write){
+        const html=import('react-dom/server').then(({renderToStaticMarkup})=>new Blob([renderToStaticMarkup(<Markdown text={text}/>)],{type:'text/html'}));
+        try{await navigator.clipboard.write([new ClipboardItem({'text/plain':new Blob([text],{type:'text/plain'}),'text/html':html})])}
+        catch{await navigator.clipboard.writeText(text)}
+      }else await navigator.clipboard.writeText(text);
+      setNotice('Copied');
+    }catch{setNotice('Clipboard access denied. Select the text to copy it.')}
+  }
+
+  return <div className="study-actions">
+    <button onClick={()=>void copy(true)}>Copy with page numbers</button>
+    <button onClick={()=>void copy(false)}>Copy without page numbers</button>
+    <span role="status">{notice}</span>
+  </div>;
+}
+
+type ShareProps={item:Turn;tip:Turn;title?:string};
+type LinkRow={id:string;whole_chat:boolean;created_at:string;access_mode:'read'|'edit';expires_at:string|null;owner_token:string|null};
+export function AnswerActions(props:ShareProps){
+  return <div className="study-actions"><CopyButtons item={props.item}/>{props.tip.status==='answered' && <ShareButton {...props}/>}</div>
+}
+export function ShareButton(props:ShareProps){
+  const [open,setOpen]=useState(false);
+  return <span className="study-actions"><button type="button" onClick={()=>setOpen(true)}>Share</button>
+    {open && createPortal(<ShareDialog {...props} close={()=>setOpen(false)}/>,document.body)}
+  </span>
+}
+function ShareDialog({item,tip,title,close}:ShareProps & {close:()=>void}){
+  const ref=React.useRef<HTMLDialogElement>(null);
+  const [whole,setWhole]=useState(true);
+  const [editable,setEditable]=useState(false);
+  const [days,setDays]=useState('');
+  const [url,setUrl]=useState('');
+  const [links,setLinks]=useState<LinkRow[]>([]);
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState('');
+  const conversation=chatId(tip);
+  async function load(){
+    const {data,error}=await supabase.from('pdf_answer_shares')
+      .select('id,whole_chat,created_at,access_mode,owner_token,expires_at')
+      .eq('conversation_id',conversation).is('revoked_at',null).order('created_at',{ascending:false});
+    if(error) return setNotice('Could not load active links.');
+    setLinks((data||[]).filter(l=>!l.expires_at || Date.parse(l.expires_at)>Date.now()));
+  }
+  useEffect(()=>{ref.current?.showModal();void load()},[conversation]);
+  async function change(action:string,id=conversation){
+    setBusy(true);setNotice('');setUrl('');
+    try{
+      if(action==='create'){
+        checkShareOrigin(new URL(location.href),import.meta.env.PROD);
+        const {token}=await createShareLink(whole?tip.id:item.id,whole,editable?'edit':'read',Number(days)||null);
+        setUrl(shareUrl(token,new URL(location.href),import.meta.env.PROD));setNotice('Link created');
+      }else{
+        const {error}=await supabase.rpc('manage_pdf_link',{p_id:id,p_action:action});
+        if(error)throw new Error('Could not change this link. Refresh and retry.');
+        setNotice(action.startsWith('revoke')?'Link revoked':'Access updated');
+      }
+      await load();
+    }catch(e){setNotice(e instanceof Error?e.message:'Unable to update links.')}
+    finally{setBusy(false)}
+  }
+  async function copyLink(raw:string){
+    try{const value=raw===url?url:shareUrl(raw,new URL(location.href),import.meta.env.PROD);setUrl(value);await navigator.clipboard.writeText(value);setNotice('Link copied')}
+    catch{setNotice('Select the URL and copy it manually.')}
+  }
+  return <dialog ref={ref} onCancel={close} aria-labelledby="share-heading"
+    className="m-auto w-[min(94vw,32rem)] max-h-[90dvh] overflow-auto rounded-2xl bg-white p-6 text-sm text-slate-900 shadow-xl backdrop:bg-slate-950/60 dark:bg-slate-900 dark:text-slate-100">
+    <div className="flex items-center justify-between"><h2 id="share-heading" className="text-xl font-bold">How would you like to share this conversation?</h2><button onClick={close}>Close</button></div>
+    <p className="my-3 line-clamp-2 font-medium">{title||tip.question}</p>
+    <fieldset disabled={busy} className="space-y-4" onChange={()=>{setUrl('');setNotice('')}}>
+      <div className="grid gap-2">
+        <label><input type="radio" name="scope" checked={whole} onChange={()=>setWhole(true)}/> Entire conversation</label>
+        <label><input type="radio" name="scope" checked={!whole} onChange={()=>setWhole(false)}/> Selected question and answer</label>
+        {!whole && <p className="line-clamp-2">{item.question}</p>}
+      </div>
+      <div className="grid gap-2 rounded-xl bg-indigo-500/10 p-3">
+        <label><input type="radio" name="permission" checked={!editable} onChange={()=>setEditable(false)}/> Read-only</label>
+        <label><input type="radio" name="permission" checked={editable} onChange={()=>setEditable(true)}/> Editable</label>
+        <p>{editable?'Anyone signed in with this link can view the collaborative copy. With a matching prepared PDF they can change shared answers and add questions.':'Anyone with the link can read and copy this snapshot.'} Your original PDF and later private questions stay private. Check for personal details first.</p>
+      </div>
+      <label>Expires <select className="rounded border bg-white p-1 dark:bg-slate-800" value={days} onChange={e=>setDays(e.target.value)}>
+        <option value="">Never</option><option value="1">After one day</option><option value="7">After a week</option><option value="30">After 30 days</option>
+      </select></label>
+      <button className="block w-full rounded-xl bg-indigo-600 p-3 font-semibold text-white" onClick={()=>void change('create')}>{busy?'Updating...':'Generate Link'}</button>
+    </fieldset>
+    <div className="study-actions my-3">
+      {url && <><input className="w-full rounded border bg-transparent p-2" aria-label="Share URL" readOnly value={url} onFocus={e=>e.target.select()}/>
+      <button onClick={()=>void copyLink(url)}>Copy Link</button>
+      {typeof navigator.share==='function' && <button onClick={()=>void navigator.share({url}).catch(()=>setNotice('Sharing cancelled.'))}>Native Share</button>}</>}
+      <span role="status">{notice}</span>
+    </div>
+    <details><summary className="cursor-pointer font-semibold">Manage Access ({links.length})</summary>
+      {links.map(l=><fieldset disabled={busy} key={l.id} className="study-actions my-3 border-t pt-3">
+        <p className="w-full">{l.whole_chat?'Conversation':'Selected answer'} &middot; {l.access_mode==='read'?'Read-only':'Editable'} &middot; {new Date(l.created_at).toLocaleString()} {l.expires_at && ' until '+new Date(l.expires_at).toLocaleString()}</p>
+        {l.owner_token?<button onClick={()=>void copyLink(l.owner_token!)}>Copy Link</button>:<button onClick={()=>void change('rotate',l.id)}>Replace legacy URL</button>}
+        <button onClick={()=>{if(l.access_mode==='edit'||confirm('Allow signed-in readers with a matching PDF to change and continue this shared copy?'))void change(l.access_mode==='read'?'edit':'read',l.id)}}>{l.access_mode==='edit'?'Make read-only':'Make editable'}</button>
+        <button onClick={()=>void change('revoke',l.id)}>Revoke Link</button>
+      </fieldset>)}
+      {!!links.length && <button disabled={busy} className="text-red-500" onClick={()=>{if(confirm('Revoke all links to this conversation?'))void change('revoke_all')}}>Revoke all links</button>}
+    </details>
+  </dialog>
+}
+
+type Message={question:string;answer:string;marks:number;author?:string;created?:string;editor?:string;edited?:string;
+  pages:Array<{page:number;figure?:boolean;box?:string;printed?:string;label?:string;asset?:string;caption?:string}>};
+type Shared={mode:'read'|'edit';version:number;messages:Message[];document:string|null};
+type Draft={index:number|null;question:string;marks:number;version:number};
+export function SharedStudy({token}:{token:string}){
+  const [view,setView]=useState<Shared|null>();
+  const [login,setLogin]=useState(false);
+  const [doc,setDoc]=useState<PdfDocument|null>(null);
+  const [draft,setDraft]=useState<Draft>();
+  const [saving,setSaving]=useState(false);
+  const [notice,setNotice]=useState('');
+  const refresh=React.useRef(()=>{});
+  useEffect(()=>{
+    let generation=0,version:number|null=null;
+    let viewer:string|null|undefined;
+    async function read(full=false){
+      const seq=++generation;
+      const {data,error}=await supabase.rpc('open_pdf_link',{p_token:token,p_version:full?null:version});
+      if(seq!==generation || data?.unchanged)return;
+      if(error || !data || data.login){
+        setView(null);setDoc(null);setLogin(Boolean(data?.login));setDraft(undefined);version=null;return;
+      }
+      setLogin(false);setView(data);version=data.version;
+      if(data.mode!=='edit')setDraft(undefined);
+      if(data.document){
+        const result=await supabase.from('pdf_documents').select('*').eq('id',data.document).maybeSingle();
+        if(seq===generation)setDoc(result.data);
+      }else setDoc(null);
+    }
+    const reload=()=>void read(true);
+    refresh.current=reload;
+    reload();
+    const {data:{subscription}}=supabase.auth.onAuthStateChange((event,session)=>{
+      const next=session?.user.id??null;
+      if(event==='INITIAL_SESSION'){viewer=next;return}
+      if(event==='SIGNED_OUT'||(event==='SIGNED_IN' && viewer!==next)){
+        viewer=next;
+        setDoc(null);setView(undefined);setDraft(undefined);version=null;
+        queueMicrotask(reload);
+      }
+    });
+    const timer=setInterval(()=>{if(!document.hidden)void read()},10000);
+    window.addEventListener('focus',reload);window.addEventListener('pageshow',reload);
+    return ()=>{generation++;subscription.unsubscribe();clearInterval(timer);window.removeEventListener('focus',reload);window.removeEventListener('pageshow',reload)};
+  },[token]);
+  const canEdit=view?.mode==='edit' && !!view.document;
+  async function save(input:Draft){
+    if(!canEdit || saving || input.version!==view?.version)return;
+    setSaving(true);setNotice('');
+    try{
+      await editSharedTurn({shareToken:token,shareVersion:input.version,editIndex:input.index,question:input.question,marks:input.marks});
+      setDraft(undefined);setNotice('Shared conversation updated.');
+    }catch(e){setNotice(e instanceof Error?e.message:'Could not update shared notes.')}
+    finally{setSaving(false);refresh.current()}
+  }
+  function editor(index:number|null){
+    if(!draft || draft.index!==index || !canEdit)return null;
+    const stale=draft.version!==view?.version;
+    return <form className="study-actions my-4" onSubmit={e=>{e.preventDefault();void save(draft)}}>
+      <textarea className="w-full rounded-lg border bg-transparent p-3 text-base" required maxLength={2000} aria-label="Shared question" disabled={saving} value={draft.question} onChange={e=>setDraft({...draft,question:e.target.value})}/>
+      <label>Marks <input type="number" className="w-20 rounded border bg-transparent p-2" required min={1} disabled={saving} value={draft.marks||''} onChange={e=>setDraft({...draft,marks:Number(e.target.value)})}/></label>
+      <button disabled={saving||stale||!draft.question.trim()}>{saving?'Generating...':index===null?'Ask follow-up':'Save & Regenerate'}</button>
+      <button type="button" disabled={saving} onClick={()=>setDraft(undefined)}>Cancel</button>
+      {stale && <p role="alert">This copy changed. Copy your draft, cancel and review the latest messages before retrying.</p>}
+    </form>
+  }
+  return <main className="mx-auto min-h-screen max-w-3xl space-y-6 break-words p-6 text-slate-900 dark:bg-slate-950 dark:text-white">
+    <header className="font-semibold">StudyMate AI &middot; Shared study notes {view && (view.mode==='read'?' / Read-only':' / Editable collaborative copy')}</header>
+    {login?<p><a className="underline" href="/login" target="_blank" rel="noopener noreferrer">Sign in to StudyMate</a> and return to this tab to open the editable link.</p>:
+      view===undefined?'Loading...':!view?'This link is unavailable or has been revoked.':<>
+      {view.mode==='edit' && <p>Changes are visible to everyone using this link. The owner's private chat stays separate.
+        {!view.document && ' To edit, regenerate or continue, prepare a matching PDF in your own library and refresh. This link grants no textbook access.'}</p>}
+      {view.messages.map((row,i)=>{
+        const source_pages=row.pages.map(p=>({page:p.page,printedPage:p.printed,excerpt:'',diagram:p.figure?{box:p.box||null,figure:p.label||'',caption:p.caption,asset:p.asset}:undefined}));
+        const input={index:i,question:row.question,marks:row.marks,version:view.version};
+        return <article key={i} className="space-y-4 border-t pt-5">
+          <h1 className="text-xl font-bold">{row.question}</h1>
+          <p className="text-sm">{row.marks} marks &middot; {row.author||'Owner'} {row.created && new Date(row.created).toLocaleString()}
+            {row.editor && ' / Edited by '+row.editor+' '+new Date(row.edited!).toLocaleString()}</p>
+          <CopyButtons item={{source_pages,answer:row.answer}}/>
+          {canEdit && !draft && <div className="study-actions">
+            <button disabled={saving} onClick={()=>setDraft(input)}>Edit Question</button>
+            <button disabled={saving} onClick={()=>void save(input)}>Regenerate</button>
+          </div>}
+          {editor(i)}
+          <StudyAnswer answer={row.answer}/>
+          <footer>{row.pages.map(p=>'PDF page '+p.page+(p.printed?' (printed '+p.printed+')':'')+(p.figure&&!p.asset&&!view.document?' (original figure private)':'')).join(' / ')}</footer>
+          <PdfOriginalDiagram key={view.version} share={{token,version:view.version}} item={{id:String(i),document_id:view.document||'',source_pages:source_pages.filter(p=>p.diagram?.asset || doc && doc.id===view.document)}} document={doc}/>
+        </article>
+      })}
+      {canEdit && !draft && <div className="study-actions"><button disabled={saving} onClick={()=>setDraft({index:null,question:'',marks:view.messages.at(-1)?.marks||5,version:view.version})}>Continue conversation</button></div>}
+      {editor(null)}
+      <p role="status">{saving?'Generating a shared answer...':notice}</p>
+    </>}
+  </main>
+}

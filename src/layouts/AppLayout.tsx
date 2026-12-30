@@ -12,16 +12,15 @@ export const AppLayout: React.FC = () => {
   // Determine page title based on path
   const getPageTitle = (path: string): string => {
     if (path.startsWith('/dashboard')) return 'Academic Dashboard';
+    if (path.startsWith('/profiles/')) return 'Public Student Profile';
     if (path.startsWith('/profile')) return 'Student Profile';
-    if (path.startsWith('/modules/pdf-learning')) return 'AI PDF Learning';
+    if (path.startsWith('/question-papers')) return 'Question Paper Hub';
+    if (path.startsWith('/live-quiz-arena')) return 'Live Quiz Arena';
     if (path.startsWith('/modules/ai-tutor')) return 'AI Tutor';
-    if (path.startsWith('/modules/question-generator')) return 'AI Question Generator';
+    if (path.startsWith('/modules/pdf-learning')) return 'AI PDF/RAG';
     if (path.startsWith('/modules/quiz')) return 'Quiz';
     if (path.startsWith('/modules/mock-test')) return 'Mock Test';
     if (path.startsWith('/modules/exam-prep')) return 'Exam Preparation';
-    if (path.startsWith('/modules/study-planner')) return 'Study Planner';
-    if (path.startsWith('/modules/revision')) return 'Last-Minute Revision';
-    if (path.startsWith('/modules/pyq-analyzer')) return 'Previous-Year Analyzer';
     if (path.startsWith('/modules/aptitude')) return 'Aptitude Practice';
     if (path.startsWith('/modules/analytics')) return 'Progress & Analytics';
     if (path.startsWith('/modules')) return 'Learning Workspace';
@@ -32,10 +31,16 @@ export const AppLayout: React.FC = () => {
     return 'StudyMate AI';
   };
 
+  const isExamAttempt = location.pathname.includes('/live-quiz-arena/') && location.pathname.includes('/attempt');
+
   const showSidebar = Boolean(
+    !isExamAttempt &&
     user && (
       location.pathname.startsWith('/dashboard') ||
       location.pathname.startsWith('/profile') ||
+      location.pathname.startsWith('/profiles/') ||
+      location.pathname.startsWith('/question-papers') ||
+      location.pathname.startsWith('/live-quiz-arena') ||
       location.pathname.startsWith('/modules')
     )
   );
@@ -48,12 +53,14 @@ export const AppLayout: React.FC = () => {
         )}
 
         <div className={`flex-1 flex flex-col min-w-0 ${showSidebar ? 'lg:pl-64' : ''}`}>
-          <Navbar
-            onToggleSidebar={showSidebar ? () => setSidebarOpen((prev) => !prev) : undefined}
-            pageTitle={getPageTitle(location.pathname)}
-          />
+          {!isExamAttempt && (
+            <Navbar
+              onToggleSidebar={showSidebar ? () => setSidebarOpen((prev) => !prev) : undefined}
+              pageTitle={getPageTitle(location.pathname)}
+            />
+          )}
 
-          <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          <main className={`flex-1 ${isExamAttempt ? 'p-2 sm:p-4 lg:p-6 w-full' : 'p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto'}`}>
             <Outlet />
           </main>
         </div>
