@@ -212,7 +212,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar, pageTitle }) =>
                   Login
                 </button>
               )}
-              {location.pathname !== '/signup' && (
+              {location.pathname !== '/' && location.pathname !== '/signup' && (
                 <button
                   onClick={() => navigate('/signup')}
                   className="px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors shadow-xs shadow-indigo-600/20 cursor-pointer"

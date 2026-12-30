@@ -18,11 +18,11 @@ function renderAtRoute(pathname: string, children: React.ReactNode): string {
   );
 }
 
-test('Navbar omits generic Login button on the landing page (/) while preserving Get Started and theme toggle', () => {
+test('Navbar omits generic Login button on the landing page (/) and Get Started while preserving theme toggle', () => {
   const html = renderAtRoute('/', <Navbar />);
 
   assert.doesNotMatch(html, />Login<\/button>/);
-  assert.match(html, />Get Started<\/button>/);
+  assert.doesNotMatch(html, />Get Started<\/button>/);
   assert.match(html, /aria-label="Switch to (?:dark|light) mode"/);
   assert.match(html, />StudyMate AI<\/span>/);
 });
