@@ -6,7 +6,7 @@ const MAX_EXTRACTED_TEXT_LENGTH = 700_000;
 const MAX_SAVED_DOCUMENT_SIZE = 12_000_000;
 const DOC_MIME_TYPE = 'application/msword';
 const DOCX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-const visualTypes = new Map([['pdf','application/pdf'], ['jpg','image/jpeg'], ['jpeg','image/jpeg'], ['png','image/png'], ['webp','image/webp']]);
+const visualTypes = new Map([['pdf', 'application/pdf']]);
 const SUPPORTED_TIMETABLE_MIME_TYPES = new Set([
   DOC_MIME_TYPE,
   DOCX_MIME_TYPE, ...visualTypes.values(),
@@ -177,20 +177,8 @@ const extractLegacyWordDocumentText = async (fileData) => {
 };
 
 const verifyVisionDocumentSignature = async (fileData, mimeType) => {
-  const bytes = new Uint8Array(await fileData.slice(0, 12).arrayBuffer());
-  if (!fileData.size) return false;
-  if (mimeType === 'application/pdf') {
-    return new TextDecoder().decode(bytes).includes('%PDF-');
-  }
-  if (mimeType === 'image/jpeg') return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-  if (mimeType === 'image/png') {
-    return [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((byte, index) => bytes[index] === byte);
-  }
-  if (mimeType === 'image/webp') {
-    return new TextDecoder().decode(bytes.slice(0, 4)) === 'RIFF'
-      && new TextDecoder().decode(bytes.slice(8, 12)) === 'WEBP';
-  }
-  return false;
+  const bytes = await fileData.slice(0, 1024).arrayBuffer();
+  return mimeType === 'application/pdf' && new TextDecoder().decode(bytes).includes('%PDF-');
 };
 
 const verifyDocxSignature = async (fileData) => {
@@ -564,7 +552,7 @@ export async function handleExamTimetableRequest({
       try {
         validSignature = await verifyVisionDocumentSignature(fileData, mimeType);
       } catch (error) {
-        logTimetableError('Saved PDF or image signature check failed', Object.assign(error instanceof Error ? error : new Error(String(error)), {
+        logTimetableError('Saved PDF signature check failed', Object.assign(error instanceof Error ? error : new Error(String(error)), {
           requestId, documentId, operation: 'verify_vision_timetable_document_signature',
           bucket, storagePath: path, mimeType, fileSize,
         }));
@@ -574,29 +562,22 @@ export async function handleExamTimetableRequest({
           status: 415,
           body: {
             error: 'DOCUMENT_SIGNATURE_MISMATCH',
-            message: 'The downloaded PDF or image signature does not match its saved MIME type.',
+            message: 'The downloaded PDF signature does not match its saved MIME type.',
             operation: 'verify_vision_timetable_document_signature',
             requestId,
           },
         };
       }
 
-      const clientExtractedText = typeof body?.extractedText === 'string' ? body.extractedText.trim() : '';
-      let backendText = '';
-      if (mimeType === 'application/pdf') {
-        try {
-          backendText = await extractSavedDocumentText(fileData, mimeType);
-        } catch (error) {
-          logTimetableError('Saved PDF text extraction failed; vision/OCR fallback will be used.', Object.assign(error instanceof Error ? error : new Error(String(error)), {
-            requestId, documentId, operation: 'extract_saved_pdf_text', bucket, storagePath: path, mimeType, fileSize,
-          }));
-        }
+      try {
+        extractedText = await extractSavedDocumentText(fileData, mimeType);
+      } catch (error) {
+        const code = error?.name === 'PasswordException' ? 'PDF_PASSWORD'
+          : ['DOCUMENT_TOO_MANY_PAGES', 'PDF_NO_TEXT', 'FILE_TOO_LARGE'].includes(error?.message)
+            ? error.message : 'PDF_PARSE_FAILED';
+        return { status: 422, body: { error: code, requestId } };
       }
-      if (backendText && clientExtractedText && !backendText.includes(clientExtractedText)) {
-        extractedText = `${backendText}\n=== OCR TEXT ===\n${clientExtractedText}`;
-      } else {
-        extractedText = backendText || clientExtractedText;
-      }
+      if (!extractedText?.trim()) return { status: 422, body: { error: 'PDF_NO_TEXT', requestId } };
     }
   }
 

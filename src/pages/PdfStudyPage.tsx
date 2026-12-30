@@ -1,3 +1,4 @@
+import { PdfMic, PdfListen, usePdfVoice } from '../components/rag/PdfVoice';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { BookOpen, CheckCircle2, ChevronLeft, ChevronRight, Clock3, FileText, History, Loader2, Plus, Send, Sparkles, UploadCloud } from 'lucide-react';
 import { Alert } from '../components/ui/Alert';
@@ -28,6 +29,7 @@ export const PdfStudyPage: React.FC = () => {
   const [sessions, setSessions] = useState<StudySession[]>([]);
   const [selectedDocument, setSelectedDocument] = useState<LearningDocument | null>(null);
   const [session, setSession] = useState<StudySession | null>(null);
+  const voice = usePdfVoice([session?.id,session?.active_mode].join(':'));
   const [turns, setTurns] = useState<ExplanationTurn[]>([]);
   const [quizzes, setQuizzes] = useState<GeneratedQuiz[]>([]);
   const [selectedQuiz, setSelectedQuiz] = useState<GeneratedQuiz | null>(null);
@@ -200,7 +202,7 @@ export const PdfStudyPage: React.FC = () => {
 
   const askQuestion = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!user || !session || !question.trim() || !marks) return;
+    if (voice.recording || busy || !user || !session || !question.trim() || !marks) return;
     if (marks === 'custom' && (!Number.isInteger(Number(customMarks)) || Number(customMarks) < 1 || Number(customMarks) > 100)) {
       setError('Custom marks must be a positive whole number up to 100.');
       return;
@@ -396,11 +398,12 @@ export const PdfStudyPage: React.FC = () => {
 
             {mode === 'explanation' && <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
               <div><h3 className="text-base font-bold text-slate-900 dark:text-white">Ask about this PDF</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Answers are grounded in retrieved passages and cite the source pages.</p></div>
-              {turns.map((turn) => <article key={turn.id} className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800"><div><p className="text-[10px] font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">Your question · {turn.marks_requested}</p><p className="mt-1 whitespace-pre-wrap text-sm font-semibold text-slate-800 dark:text-slate-100">{turn.question}</p></div><div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300">{turn.answer}</div><p className="text-xs text-slate-500 dark:text-slate-400">Source: {session.document_title}{turn.source_pages.length > 0 ? ' · Pages ' + turn.source_pages.join(', ') : ' · No supporting pages found'}</p>{turn.insufficient_evidence && <p className="text-xs font-medium text-amber-700 dark:text-amber-400">The PDF did not provide enough evidence.</p>}</article>)}
+              {turns.map((turn) => <article key={turn.id} className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800"><div><p className="text-[10px] font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">Your question · {turn.marks_requested}</p><p className="mt-1 whitespace-pre-wrap text-sm font-semibold text-slate-800 dark:text-slate-100">{turn.question}</p></div><PdfListen voice={voice} id={turn.id} answer={turn.answer}/><div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300">{turn.answer}</div><p className="text-xs text-slate-500 dark:text-slate-400">Source: {session.document_title}{turn.source_pages.length > 0 ? ' · Pages ' + turn.source_pages.join(', ') : ' · No supporting pages found'}</p>{turn.insufficient_evidence && <p className="text-xs font-medium text-amber-700 dark:text-amber-400">The PDF did not provide enough evidence.</p>}</article>)}
               <form onSubmit={(event) => void askQuestion(event)} className="space-y-3 rounded-xl bg-slate-50 p-4 dark:bg-slate-800/50">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Question <span className="text-rose-500">*</span><textarea required maxLength={1500} rows={3} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="What would you like explained from this document?" className="mt-1.5 w-full resize-y rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-900 dark:text-white" /></label>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Question <span className="text-rose-500">*</span><textarea readOnly={voice.recording} required maxLength={1500} rows={3} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="What would you like explained from this document?" className="mt-1.5 w-full resize-y rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-900 dark:text-white" /></label>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Answer length <span className="text-rose-500">*</span><select required value={marks} onChange={(event) => setMarks(event.target.value)} className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white p-2.5 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-white"><option value="">Select marks</option>{['2', '5', '10', '15', 'custom'].map((value) => <option key={value} value={value}>{value === 'custom' ? 'Custom' : value + ' marks'}</option>)}</select></label>{marks === 'custom' && <Input label="Custom marks" type="number" required min="1" max="100" step="1" value={customMarks} onChange={(event) => setCustomMarks(event.target.value)} />}</div>
-                <div className="flex justify-end"><Button type="submit" isLoading={busy} disabled={!session.document_id} leftIcon={<Send className="h-3.5 w-3.5" />}>Generate answer</Button></div>
+                <PdfMic key={session.id} maxLength={1500} voice={voice} value={question} onChange={setQuestion} disabled={busy || !session.document_id}/>
+                <div className="flex justify-end"><Button type="submit" isLoading={busy} disabled={voice.recording || !session.document_id} leftIcon={<Send className="h-3.5 w-3.5" />}>Generate answer</Button></div>
               </form>
             </section>}
 

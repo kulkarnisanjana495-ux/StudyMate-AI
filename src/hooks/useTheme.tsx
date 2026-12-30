@@ -46,8 +46,17 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       }
     };
 
+    const syncTheme = (event: StorageEvent) => {
+      if (event.key === THEME_STORAGE_KEY && (event.newValue === 'dark' || event.newValue === 'light')) {
+        setThemeState(event.newValue);
+      }
+    };
+    window.addEventListener('storage', syncTheme);
     mediaQuery.addEventListener('change', handleSystemChange);
-    return () => mediaQuery.removeEventListener('change', handleSystemChange);
+    return () => {
+      window.removeEventListener('storage', syncTheme);
+      mediaQuery.removeEventListener('change', handleSystemChange);
+    };
   }, []);
 
   const toggleTheme = () => {

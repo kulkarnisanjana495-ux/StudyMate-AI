@@ -1196,7 +1196,9 @@ test('remaining Aptitude features stay wired and removed features have no UI ref
   assert.match(page,/Timed.*countdown and auto-submit/);
   assert.match(page,/Retry notebook mistakes/);
   assert.match(page,/Practice bookmarks/);
-  assert.doesNotMatch(page,/Mock Tests|mock-test|Mock test|mock test|Formula Sheet|Open formula sheet/);
+  assert.match(page,/Solve More Questions/);
+  assert.match(page,/Create Quiz.*Create Contest/);
+  assert.doesNotMatch(page,/QuizMockPage|createQuizMock|Mock Tests|Open formula sheet/);
   assert.doesNotMatch(service,/AptitudeTestType|AptitudeMode|test_type/);
   assert.doesNotMatch(service,/GEMINI_API_KEY|GROQ_API_KEY|NVIDIA_API_KEY|NVIDIA_MODEL/);
 });

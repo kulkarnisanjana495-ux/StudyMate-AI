@@ -1,3 +1,4 @@
+import {ThemeProvider} from './hooks/useTheme';
 import {createRoot} from 'react-dom/client';
 import {lazy,Suspense} from 'react';
 const App=lazy(()=>import('./App.tsx'));
@@ -26,7 +27,7 @@ function show(){
       Preparing your learning experience...
     </p>
   </div>
-}>{token?<Shared key={token} token={token}/>:<App/>}</Suspense>);
+}>{token?<ThemeProvider><Shared key={token} token={token}/></ThemeProvider>:<App/>}</Suspense>);
 }
 show();
 window.addEventListener('hashchange',show);

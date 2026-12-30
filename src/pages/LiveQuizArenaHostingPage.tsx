@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   Ban,
   Check,
-  Clock,
   Copy,
   Lock,
   Play,
@@ -16,7 +15,6 @@ import {
 } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { Alert } from '../components/ui/Alert';
-import { LiveQuizExtendTimeModal } from '../components/liveQuizArena/LiveQuizExtendTimeModal';
 import {
   cancelLiveQuiz,
   closeLiveQuizJoins,
@@ -24,7 +22,6 @@ import {
   getLiveQuizHostState,
   hostLiveQuiz,
   startLiveQuiz,
-  type ExtendQuizTimeResult,
   type LiveQuizHostState,
 } from '../services/liveQuizArena/liveQuizArenaService';
 
@@ -59,7 +56,6 @@ export const LiveQuizArenaHostingPage: React.FC = () => {
   const [actionBusy, setActionBusy] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
   const [notice, setNotice] = useState<string>('');
-  const [extendOpen, setExtendOpen] = useState<boolean>(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
@@ -153,16 +149,6 @@ export const LiveQuizArenaHostingPage: React.FC = () => {
       setActionBusy(false);
     }
   }, [actionBusy, loadSession, quizId]);
-
-  const handleExtended = (result: ExtendQuizTimeResult) => {
-    const added = result?.added_minutes;
-    setNotice(
-      typeof added === 'number' && added > 0
-        ? `Extended quiz time by ${added} minute${added === 1 ? '' : 's'}.`
-        : 'Quiz time extended.',
-    );
-    void loadSession();
-  };
 
   useEffect(() => {
     const q = hostState?.quiz;
@@ -275,16 +261,6 @@ export const LiveQuizArenaHostingPage: React.FC = () => {
 
             {quiz && (quiz.status === 'hosted' || quiz.status === 'live') && (
               <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={actionBusy}
-                  onClick={() => setExtendOpen(true)}
-                  leftIcon={<Clock className="h-4 w-4" />}
-                >
-                  Extend Time
-                </Button>
                 {!quiz.join_closed_at && (
                   <Button
                     type="button"
@@ -480,19 +456,6 @@ export const LiveQuizArenaHostingPage: React.FC = () => {
           </>
         ) : null}
 
-        {quiz && hostState && (
-          <LiveQuizExtendTimeModal
-            isOpen={extendOpen}
-            onClose={() => setExtendOpen(false)}
-            quizId={quiz.id}
-            quizTitle={quiz.title}
-            attemptDurationMinutes={quiz.attempt_duration_minutes}
-            scheduledEndAt={quiz.scheduled_end_at}
-            earliestActiveDeadlineAt={hostState.earliest_active_deadline_at}
-            activeAttemptCount={hostState.active_attempt_count}
-            onSuccess={handleExtended}
-          />
-        )}
       </div>
     </div>
   );

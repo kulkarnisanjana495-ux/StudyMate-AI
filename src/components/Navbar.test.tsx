@@ -34,10 +34,15 @@ test('Navbar preserves Login button on non-landing routes such as /signup and hi
 
   const loginHtml = renderAtRoute('/login', <Navbar />);
   assert.doesNotMatch(loginHtml, />Login<\/button>/);
-  assert.match(loginHtml, />Get Started<\/button>/);
+  for (const path of ['/login', '/admin/login', '/admin/login/', '/login?next=quiz']) {
+    const html=renderAtRoute(path,<Navbar/>);
+    assert.doesNotMatch(html,/Get Started|>Login<\/button>/);
+    assert.match(html,/aria-label="Switch to (?:dark|light) mode"/);
+    assert.match(html,/>StudyMate AI<\/span>/);
+  }
 });
 
-test('LandingPage preserves Student Portal, Admin Portal, Feature Grid, and Cohort CTA', () => {
+test('LandingPage preserves Student Portal, Admin Portal, Feature Grid, and Start Learning CTA', () => {
   const html = renderAtRoute('/', <LandingPage />);
 
   assert.match(html, /Study Smarter\./);
@@ -46,5 +51,7 @@ test('LandingPage preserves Student Portal, Admin Portal, Feature Grid, and Coho
   assert.match(html, /<span>Admin Login<\/span>/);
   assert.match(html, /<span>Admin Registration<\/span>/);
   assert.match(html, /Architected for Higher Education Success/);
-  assert.match(html, /Join Your College Cohort/);
+  assert.match(html, /Start Learning/);
+  assert.equal(html.match(/<h3 /g)?.length, 9);
+  assert.doesNotMatch(html, /Get Started|institutional authorization|Join Your College Cohort/);
 });

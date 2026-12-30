@@ -1,3 +1,4 @@
+import { PdfMic, PdfListen, usePdfVoice } from './PdfVoice';
 import { PdfReferenceDiagram } from './PdfReferenceDiagram';
 import { PdfOriginalDiagram } from './PdfOriginalDiagram';
 import React, { useEffect, useRef, useState } from 'react';
@@ -25,6 +26,8 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
   const [followUp, setFollowUp] = useState('');
   const [followUpMarks, setFollowUpMarks] = useState('5');
   const [thread, setThread] = useState<PdfQuestionHistory[]>([]);
+  const voiceScope = [subjectId, selectedDocument?.id, activeHistory?.id].join(':');
+  const voice = usePdfVoice(voiceScope);
   const [question, setQuestion] = useState('');
   const [marksSelection, setMarksSelection] = useState<MarksSelection>('5');
   const [customMarks, setCustomMarks] = useState('');
@@ -83,7 +86,7 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
   }, [subjectId]);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (submitting || !selectedDocument || selectedDocument.processing_status !== 'ready' || !question.trim()) return;
+    if (voice.recording || submitting || !selectedDocument || selectedDocument.processing_status !== 'ready' || !question.trim()) return;
     const parsed = marksSelection === 'custom' ? parseCustomMarks(customMarks) : null;
     if (parsed?.error) { setMarksError(parsed.error); return; }
     if (!submitGuard.current.tryAcquire()) return;
@@ -135,7 +138,7 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
     event.preventDefault();
     const parent = activeHistory;
     const text = followUp.trim();
-    if (submitting || !parent?.answer || !text || !selectedDocument || selectedDocument.id !== parent.document_id || selectedDocument.processing_status !== 'ready') return;
+    if (voice.recording || submitting || !parent?.answer || !text || !selectedDocument || selectedDocument.id !== parent.document_id || selectedDocument.processing_status !== 'ready') return;
     const parsed = parseCustomMarks(followUpMarks);
     if (parsed.error || !parsed.marks) { setQuestionError(parsed.error || 'Enter valid marks.'); return; }
     if (!submitGuard.current.tryAcquire()) return;
@@ -208,8 +211,8 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
     setQuestionError('');
   };
   const editor = (item:PdfQuestionHistory) => {
-    const disabled = submitting || selectedDocument?.id !== item.document_id;
-    if(draft?.id !== item.id) return <button disabled={disabled} aria-label="Edit question" className="p-2 text-indigo-500" onClick={()=>setDraft({id:item.id,text:item.question,marks:String(item.marks)})}><Pencil size={16}/></button>;
+    const disabled = voice.recording || submitting || selectedDocument?.id !== item.document_id;
+    if(draft?.id !== item.id) return <button disabled={disabled} aria-label="Edit question" className="p-2 text-indigo-700 dark:text-indigo-300" onClick={()=>setDraft({id:item.id,text:item.question,marks:String(item.marks)})}><Pencil size={16}/></button>;
     const regenerate = async () => {
       const text = draft.text.trim();
       const parsed = parseCustomMarks(draft.marks);
@@ -239,6 +242,7 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
       } finally { submitGuard.current.release(); setSubmitting(false); }
     };
     return <div className="space-y-2 py-2">
+      <PdfMic key={voiceScope} voice={voice} value={draft.text} onChange={text=>setDraft({...draft,text})} disabled={submitting || selectedDocument?.id !== item.document_id}/>
       <textarea aria-label="Edit question" disabled={disabled} className="w-full rounded border p-2 dark:bg-slate-900" maxLength={2000} value={draft.text} onChange={e=>setDraft({...draft,text:e.target.value})}/>
       <label>Marks <input disabled={disabled} className="w-20 dark:bg-slate-900" type="number" min={1} max={MAX_QUESTION_MARKS} value={draft.marks} onChange={e=>setDraft({...draft,marks:e.target.value})}/></label>
       <Button disabled={disabled} onClick={()=>void regenerate()}>Save &amp; Regenerate</Button>
@@ -255,7 +259,7 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
         <div className="min-w-0 w-full overflow-x-clip">
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-white">Ask from this PDF</h2>
-          {selectedDocument ? <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 truncate" title={selectedDocument.filename}>{selectedDocument.filename} · {selectedDocument.processing_status}</p> : <p className="mt-1 text-xs text-slate-500">Select a PDF to ask a question.</p>}
+          {selectedDocument ? <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 truncate" title={selectedDocument.filename}>{selectedDocument.filename} · {selectedDocument.processing_status}</p> : <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">Select a PDF to ask a question.</p>}
         </div>
         {selectedDocument && !isReady && <div className="rounded-xl min-w-0 w-full border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-200 w-full min-w-0 max-w-none">
           {selectedDocument.processing_status === 'failed'
@@ -265,22 +269,23 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
               : 'Prepare this PDF before asking questions.'}
         </div>}
         {!activeHistory && <form onSubmit={(event) => void submit(event)} className="space-y-4">
-          <label className="block space-y-1.5"><span className="text-xs font-semibold text-slate-700 dark:text-slate-300">Your question</span><textarea value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={2000} rows={4} placeholder="Ask a question based on the selected PDF…" disabled={!isReady || submitting} className="w-full resize-y rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60" /></label>
+          <label className="block space-y-1.5"><span className="text-xs font-semibold text-slate-700 dark:text-slate-300">Your question</span><textarea readOnly={voice.recording} value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={2000} rows={4} placeholder="Ask a question based on the selected PDF…" disabled={!isReady || submitting} className="w-full resize-y rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-600 dark:placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60" /></label>
+          <PdfMic key={voiceScope} voice={voice} value={question} onChange={setQuestion} disabled={!isReady || submitting}/>
             <div className="flex flex-wrap items-end justify-between gap-4 w-full">
             <label className="space-y-1.5"><span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Answer length</span><select value={marksSelection} onChange={(event) => { setMarksSelection(event.target.value as MarksSelection); setMarksError(''); }} disabled={submitting} className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-white"><option value="auto">Auto</option><option value="2">2 marks</option><option value="5">5 marks</option><option value="7">7 marks</option><option value="10">10 marks</option><option value="15">15 marks</option><option value="custom">Custom</option></select></label>
             {marksSelection === 'custom' && <label className="space-y-1.5"><span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Enter marks</span><input type="number" inputMode="numeric" step="any" min="1" max={MAX_QUESTION_MARKS} value={customMarks} onChange={(event) => { setCustomMarks(event.target.value); setMarksError(''); }} disabled={submitting} aria-invalid={Boolean(marksError)} aria-describedby={marksError ? 'custom-marks-error' : undefined} className="w-full sm:w-36 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-white" /></label>}
-            <Button type="submit" isLoading={submitting} disabled={!isReady || !question.trim()} className="sm:ml-auto">Generate answer</Button>
+            <Button type="submit" isLoading={submitting} disabled={voice.recording || !isReady || !question.trim()} className="sm:ml-auto">Generate answer</Button>
           </div>
           {marksError && <p id="custom-marks-error" role="alert" className="text-xs text-rose-700 dark:text-rose-300">{marksError}</p>}
-          {submitting && submissionStatus && <div role="status" className="flex items-center gap-2 rounded-xl min-w-0 w-full border border-indigo-100 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 w-full min-w-0 max-w-none">
+          {submitting && submissionStatus && <div role="status" className="flex items-center gap-2 rounded-xl min-w-0 w-full border border-indigo-100 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-200 w-full min-w-0 max-w-none">
             <Loader2 className="w-4 h-4 animate-spin" />{submissionStatus}
           </div>}
         </form>}
         {questionError && <div role="alert" className="flex items-start gap-2 rounded-xl min-w-0 w-full border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-800 dark:text-rose-200 w-full min-w-0 max-w-none"><AlertCircle className="w-4 h-4 shrink-0" /><span className="flex-1">{questionError}</span><button onClick={() => void refreshHistory()} className="font-semibold underline">Retry history</button></div>}
         {activeHistory && <div className="space-y-4">
-          {thread.map(item => <details key={item.id} className="rounded-xl border border-slate-200 dark:border-slate-700 p-3"><summary className="cursor-pointer text-sm font-semibold">{item.question} · {item.marks} marks</summary>{editor(item)}<div className="mt-3 text-sm overflow-x-auto"><AnswerActions item={item} tip={activeHistory} title={thread[0]?.question}/><StudyAnswer answer={item.answer || ''}/><p className="text-xs">{item.source_pages.map(p=>'PDF page '+p.page).join(' / ')}</p><PdfOriginalDiagram item={item} document={selectedDocument}/></div></details>)}
-          <div className="flex items-start justify-between gap-3 rounded-xl min-w-0 w-full bg-slate-50 dark:bg-slate-950 p-3 w-full min-w-0 max-w-none">
-            <div><p className="text-[10px] uppercase tracking-wide font-bold text-slate-500">{activeHistory.marks}-mark question · {new Date(activeHistory.created_at).toLocaleString()}</p><p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">{activeHistory.question}</p>{editor(activeHistory)}<p className="mt-1 text-xs text-slate-500">Source PDF: {activeHistory.document_name}{activeHistory.document_id ? '' : ' (removed; citations are archived)'}</p></div>
+          {thread.map(item => <details key={item.id} className="rounded-xl border border-slate-200 dark:border-slate-700 p-3"><summary className="cursor-pointer text-sm font-semibold">{item.question} · {item.marks} marks</summary>{editor(item)}<div className="mt-3 text-sm overflow-x-auto"><AnswerActions item={item} tip={activeHistory} title={thread[0]?.question}/><PdfListen voice={voice} id={item.id} answer={item.answer || ''}/><StudyAnswer answer={item.answer || ''}/><p className="text-xs">{item.source_pages.map(p=>'PDF page '+p.page).join(' / ')}</p><PdfOriginalDiagram item={item} document={selectedDocument}/></div></details>)}
+          <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl min-w-0 w-full bg-slate-50 dark:bg-slate-950 p-3">
+            <div className="min-w-0 flex-auto break-words"><p className="text-[10px] uppercase tracking-wide font-bold text-slate-600 dark:text-slate-300">{activeHistory.marks}-mark question · {new Date(activeHistory.created_at).toLocaleString()}</p><p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">{activeHistory.question}</p>{editor(activeHistory)}<p className="mt-1 text-xs text-slate-600 dark:text-slate-300">Source PDF: {activeHistory.document_name}{activeHistory.document_id ? '' : ' (removed; citations are archived)'}</p></div>
             {activeHistory.status==='answered' && <ShareButton item={activeHistory} tip={activeHistory} title={thread[0]?.question}/>}
             <Button variant="ghost" size="sm" disabled={submitting} onClick={startNewQuestion}>New Chat</Button>
           </div>
@@ -290,6 +295,7 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
                 {activeHistory.status === 'unsupported' && <div className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">The selected PDF could not adequately support this answer.</div>}
                 <AnswerActions key={activeHistory.id} item={activeHistory} tip={activeHistory} title={thread[0]?.question}/>
                 <article className="pdf-answer min-w-0 space-y-3 text-sm text-slate-800 dark:text-slate-200">
+                  <PdfListen voice={voice} id={activeHistory.id} answer={activeAnswer}/>
                   <StudyAnswer answer={activeAnswer}/>
                   <PdfOriginalDiagram item={activeHistory} document={selectedDocument}/>
                   <PdfReferenceDiagram key={activeHistory.id} item={activeHistory} fresh={freshDiagramId===activeHistory.id}/>
@@ -302,7 +308,7 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
                         <li key={source.page} className="flex items-start gap-3 text-xs text-slate-600 dark:text-slate-300">
                           <div className="min-w-0 flex-1">
                             <p className="font-semibold text-slate-800 dark:text-slate-100">Page {source.page}{source.printedPage && source.printedPage!==String(source.page) ? ' (printed '+source.printedPage+')' : ''}</p>
-                            {source.excerpt && <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">{source.excerpt}</p>}
+                            {source.excerpt && <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">{source.excerpt}</p>}
                           </div>
                           <button
                             type="button"
@@ -319,10 +325,11 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
                   </div>
                 )}
                 {activeHistory.status === 'answered' && !draft && <form onSubmit={event => void submitFollowUp(event)} className="space-y-3 border-t border-slate-200 dark:border-slate-700 pt-4">
-                  <label className="block text-sm font-semibold">Ask a follow-up question<textarea className="mt-2 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent p-3 text-sm" rows={3} maxLength={2000} value={followUp} onChange={event => setFollowUp(event.target.value)} placeholder="Explain this in simpler words, give an example, or ask another question…" disabled={submitting} /></label>
+                  <label className="block text-sm font-semibold">Ask a follow-up question<textarea readOnly={voice.recording} className="mt-2 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent p-3 text-sm" rows={3} maxLength={2000} value={followUp} onChange={event => setFollowUp(event.target.value)} placeholder="Explain this in simpler words, give an example, or ask another question…" disabled={submitting} /></label>
+                  <PdfMic key={voiceScope} voice={voice} value={followUp} onChange={setFollowUp} disabled={submitting || !isReady || selectedDocument?.id !== activeHistory.document_id}/>
                   <label className="block text-xs">Marks <input type="number" min={1} max={MAX_QUESTION_MARKS} step={1} value={followUpMarks} onChange={event => setFollowUpMarks(event.target.value)} disabled={submitting} className="ml-2 w-24 rounded border bg-transparent p-2" /></label>
                   {selectedDocument?.id !== activeHistory.document_id && <p className="text-xs text-amber-600">Select the original PDF to continue this conversation.</p>}
-                  <Button type="submit" isLoading={submitting} disabled={submitting || !followUp.trim() || selectedDocument?.id !== activeHistory.document_id || !isReady}>Send follow-up</Button>
+                  <Button type="submit" isLoading={submitting} disabled={voice.recording || submitting || !followUp.trim() || selectedDocument?.id !== activeHistory.document_id || !isReady}>Send follow-up</Button>
                 </form>}
                 </>
                 : null}
@@ -344,30 +351,30 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
                 Conversations
               </h3>
             </div>
-            <p className="mt-0.5 text-xs text-slate-500">Most recent first</p>
+            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">Most recent first</p>
           </div>
           <button
             type="button"
             onClick={() => void refreshHistory()}
             disabled={historyLoading}
             title="Refresh history"
-            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50 dark:hover:bg-slate-800"
+            className="rounded-lg p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50 dark:hover:bg-slate-800"
           >
             <RotateCw className={`h-4 w-4 ${historyLoading ? "animate-spin" : ""}`} />
           </button>
         </div>
         {historyError ? (
-          <div className="flex items-start gap-2 rounded-xl min-w-0 w-full border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 w-full min-w-0 max-w-none">
+          <div className="flex items-start gap-2 rounded-xl min-w-0 w-full border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-200 w-full min-w-0 max-w-none">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{historyError}</span>
           </div>
         ) : historyLoading && history.length === 0 ? (
-          <div className="flex items-center gap-2 py-8 text-xs text-slate-500">
+          <div className="flex items-center gap-2 py-8 text-xs text-slate-600 dark:text-slate-300">
             <Loader2 className="h-4 w-4 animate-spin" />
             <span>Loading saved questions...</span>
           </div>
         ) : history.length === 0 ? (
-          <p className="py-8 text-xs text-slate-500">No saved questions for this subject yet.</p>
+          <p className="py-8 text-xs text-slate-600 dark:text-slate-300">No saved questions for this subject yet.</p>
         ) : (
           <ul className="max-h-[720px] divide-y divide-slate-200/70 overflow-y-auto dark:divide-slate-800">
             {conversations.map(({tip:item,title,count,versions}) => {
@@ -396,7 +403,7 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
                       onClick={() => showHistory(item)}
                       className="min-w-0 flex-1 text-left"
                     >
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
                         {createdLabel && <span>{createdLabel}</span>}
                         <span>{count} {count===1?'answer':'answers'}</span>
                       </div>
@@ -404,11 +411,11 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
                         {title || 'Saved question'}
                       </p>
                       {pdfName && (
-                        <p className="mt-0.5 truncate text-xs text-slate-500">{pdfName}</p>
+                        <p className="mt-0.5 truncate text-xs text-slate-600 dark:text-slate-300">{pdfName}</p>
                       )}
                     </button>
                     <div className="flex shrink-0 flex-col items-end gap-1.5">
-                      <span className="text-[10px] font-semibold tracking-wide text-emerald-600 uppercase">
+                      <span className="text-[10px] font-semibold tracking-wide text-emerald-700 dark:text-emerald-300 uppercase">
                         Answered
                       </span>
                       <button

@@ -25,6 +25,7 @@
     overflow-y: auto;
   }
 
+  .dark :fullscreen,
   html.dark:fullscreen,
   html.dark:-webkit-full-screen {
     background-color: #020617;
@@ -35,4 +36,13 @@
 /* Preserve the custom timetable picker without changing other file inputs. */
 .exam-file-picker input[type="file"].hidden {
   display: none !important;
+}
+
+@media print {
+  [aria-label="Formula Sheet"],
+  [aria-label="Formula Sheet"] :is(h3,h4,span,div,p,dt,dd,strong) {
+    background: white;
+    color: #0f172a;
+    border-color: #64748b;
+  }
 }

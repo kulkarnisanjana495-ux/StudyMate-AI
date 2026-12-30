@@ -1,3 +1,4 @@
+import { returnTo } from '../services/auth/returnTo';
 import React, { useEffect, useState, useRef } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import {
@@ -143,7 +144,7 @@ export const AuthCallbackPage: React.FC = () => {
 
       if (!isCancelled) {
         if (isComplete) {
-          navigate('/dashboard', { replace: true });
+          navigate(returnTo('student'), { replace: true });
         } else {
           navigate('/complete-profile', { replace: true });
         }
@@ -386,7 +387,7 @@ export const AuthCallbackPage: React.FC = () => {
                 Authentication Successful!
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                Redirecting to your dashboard...
+                Redirecting...
               </p>
             </div>
           </div>

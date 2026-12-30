@@ -568,7 +568,7 @@ test('deduplicates concurrent recovery of the same private upload and releases t
   assert.equal(network.mock.calls.length,2);
 });
 
-test.each(['pdf','scan','png'])('accepts verified %s metadata and preserves expired dates for review',async kind=>{
+test.each(['pdf','scan','png'])('uses only verified saved %s content for review',async kind=>{
   const documentId='c88ed2f5-ad92-4c28-a7a2-c8b3db75521f';
   const mimeType=kind==='png'?'image/png':'application/pdf';
   const filename=kind==='png'?'example.png':'example.pdf';
@@ -583,6 +583,8 @@ test.each(['pdf','scan','png'])('accepts verified %s metadata and preserves expi
     clientFactory:()=>makeClient({savedDocument,storageInfo:{bucket_id:bucket},download:async()=>({data:new Blob([bytes]),error:null})}),
     extractSavedDocumentText:async()=>kind==='pdf'?timetableText:'',
   });
+  if (kind === 'png') return assert.equal(result.status, 415);
+  if (kind === 'scan') return assert.equal(result.body.error, 'PDF_NO_TEXT');
   assert.equal(result.status,200,result.body.error);
   assert.equal(result.body.exams[0].date,'2026-12-14');
   assert.equal(examPeriod(result.body.exams,'2026-12-29').status,'expired');

@@ -209,9 +209,11 @@ export function extractDocxTextFromBuffer(input) {
 
 const pdfPageText = async (pdfjs, data) => {
   const loadingTask = pdfjs.getDocument({ data, isEvalSupported: false, useSystemFonts: true });
-  const pdf = await loadingTask.promise;
+  let length = 0;
   const pages = [];
   try {
+    const pdf = await loadingTask.promise;
+    if (pdf.numPages > 60) throw new Error('DOCUMENT_TOO_MANY_PAGES');
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
       const page = await pdf.getPage(pageNumber);
       const content = await page.getTextContent();
@@ -225,7 +227,7 @@ const pdfPageText = async (pdfjs, data) => {
           row = { y, items: [] };
           rows.push(row);
         }
-        row.items.push({ x, text: item.str.trim() });
+        row.items.push({ x, width: item.width, text: item.str.trim() });
       }
       const lines = rows
         .sort((left, right) => right.y - left.y)
@@ -233,13 +235,18 @@ const pdfPageText = async (pdfjs, data) => {
           const items = row.items.sort((left, right) => left.x - right.x);
           let previousRight = null;
           return items.map((item) => {
-            const separator = previousRight === null ? '' : item.x - previousRight > 36 ? ' | ' : ' ';
-            previousRight = item.x + Math.max(1, item.text.length * 4);
+            const separator = previousRight === null ? '' : item.x - previousRight > 10 ? ' | ' : item.x - previousRight < 0.5 ? '' : ' ';
+            previousRight = item.x + (item.width || item.text.length * 4);
             return `${separator}${item.text}`;
           }).join('').trim();
         })
         .filter(Boolean);
-      pages.push(lines.join('\n'));
+      const text = lines.join('\n');
+      if (!/[A-Za-z]{2}/.test(text)) throw new Error('PDF_NO_TEXT');
+      length += text.length;
+      if (length > 700_000) throw new Error('FILE_TOO_LARGE');
+      pages.push(text);
+      page.cleanup();
     }
   } finally {
     await loadingTask.destroy();
@@ -251,8 +258,7 @@ export async function extractPdfTextFromBuffer(input) {
   const buffer = Buffer.isBuffer(input) ? input : Buffer.from(input);
   if (!buffer.subarray(0, 1024).includes(Buffer.from('%PDF-'))) throw new Error('DOCUMENT_SIGNATURE_MISMATCH');
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  const text = await pdfPageText(pdfjs, new Uint8Array(buffer));
-  return text.length >= 30 && /[A-Za-z]{2,}/.test(text) ? text : '';
+  return pdfPageText(pdfjs, new Uint8Array(buffer));
 }
 
 export async function extractTimetableTextFromSavedDocument(fileData, mimeType) {

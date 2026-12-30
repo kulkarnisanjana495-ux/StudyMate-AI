@@ -1,3 +1,4 @@
+import { rememberDestination, clearDestination } from '../services/auth/returnTo';
 import React from 'react';
 import { useEffect, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
@@ -29,6 +30,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
 
   useEffect(() => {
     if (portal !== 'admin' || !user || !session || isSupabaseSessionExpired(session)) return;
+    if (user.app_metadata?.account_role !== 'admin') return;
     if (allowAdminSetup) {
       const eligible = user.app_metadata?.account_role === 'admin' && Boolean(user.email_confirmed_at);
       setAdminAccessUserId(user.id);
@@ -42,10 +44,22 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
       .then(() => { if (active) setAdminAccess('allowed'); })
       .catch(() => { if (active) setAdminAccess('denied'); });
     return () => { active = false; };
-  }, [portal, allowAdminSetup, user?.id, session?.access_token]);
+  }, [portal, allowAdminSetup, user?.id, user?.app_metadata?.account_role, session?.access_token]);
   const adminAccessForUser = adminAccessUserId === user?.id ? adminAccess : 'checking';
 
   const effectiveLoginPath = loginPath || (portal === 'admin' ? '/admin/login' : '/login');
+
+  useEffect(() => {
+    if (loading || allowAdminSetup || location.pathname === '/complete-profile') return;
+    const signedIn = user && session && !isSupabaseSessionExpired(session);
+    if (signedIn && portal === 'admin' && adminAccessForUser === 'checking') return;
+    if (!signedIn || !user.email_confirmed_at ||
+        (portal === 'admin' ? adminAccessForUser === 'denied' : !allowIncomplete && !isProfileComplete(profile))) {
+      rememberDestination(portal, location.pathname + location.search + location.hash);
+    } else {
+      clearDestination(portal);
+    }
+  }, [loading, allowAdminSetup, location, user, session, portal, profile, allowIncomplete, adminAccessForUser]);
 
   if (loading) {
     return (
@@ -60,6 +74,10 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
 
   if (!user || !session || isSupabaseSessionExpired(session)) {
     return <Navigate to={effectiveLoginPath} state={{ from: location }} replace />;
+  }
+
+  if (portal === 'admin' && user.app_metadata?.account_role !== 'admin') {
+    return <Navigate to="/dashboard" replace />;
   }
 
   if (portal === 'admin' && adminAccessForUser === 'checking') {

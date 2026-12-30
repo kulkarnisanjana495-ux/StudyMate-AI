@@ -25,6 +25,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar, pageTitle }) =>
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
+  const route = location.pathname.toLowerCase().replace(/\/+$/, '') || '/';
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [isSignOutModalOpen, setIsSignOutModalOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -204,7 +205,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar, pageTitle }) =>
           ) : (
             /* Unauthenticated CTA */
             <div className="flex items-center gap-2">
-              {location.pathname !== '/' && location.pathname !== '/login' && (
+              {!['/', '/login', '/admin/login'].includes(route) && (
                 <button
                   onClick={() => navigate('/login')}
                   className="px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
@@ -212,7 +213,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar, pageTitle }) =>
                   Login
                 </button>
               )}
-              {location.pathname !== '/' && location.pathname !== '/signup' && (
+              {!['/', '/signup', '/login', '/admin/login'].includes(route) && (
                 <button
                   onClick={() => navigate('/signup')}
                   className="px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors shadow-xs shadow-indigo-600/20 cursor-pointer"
