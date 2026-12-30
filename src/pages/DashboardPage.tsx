@@ -99,6 +99,14 @@ export const DashboardPage: React.FC = () => {
       tag: 'PDF Learning',
     },
     {
+      id: 'question-papers',
+      path: '/question-papers',
+      title: 'Question Paper Hub',
+      description: 'Find past question papers for your course and semester.',
+      icon: FileText,
+      tag: 'Resources',
+    },
+    {
       id: 'quiz-mock',
       path: '/modules/quiz',
       title: 'Quiz & Mock Test',
@@ -116,8 +124,8 @@ export const DashboardPage: React.FC = () => {
     },
     {
       id: 'exam-prep',
-      title: 'Exam Preparation',
-      description: 'Comprehensive chapter revisions, high-weightage topics, and formula cheat sheets.',
+      title: 'Exam Preparation & Study Planner',
+      description: 'Upload a timetable, build a study plan, track progress and set reminders.',
       icon: BookOpenCheck,
       tag: 'Readiness',
     },
@@ -262,7 +270,7 @@ export const DashboardPage: React.FC = () => {
                     <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 group-hover:bg-indigo-600 group-hover:text-white transition-colors flex items-center justify-center">
                       <Icon className="w-5 h-5" />
                     </div>
-                    {['exam-prep', 'analytics'].includes(mod.id) && <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 group-hover:bg-indigo-50 group-hover:text-indigo-600 dark:group-hover:bg-indigo-950/60 dark:group-hover:text-indigo-300 transition-colors">
+                    {mod.id === 'analytics' && <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 group-hover:bg-indigo-50 group-hover:text-indigo-600 dark:group-hover:bg-indigo-950/60 dark:group-hover:text-indigo-300 transition-colors">
                       Coming soon
                     </span>}
                   </div>

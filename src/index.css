@@ -32,3 +32,7 @@
   }
 }
 
+/* Preserve the custom timetable picker without changing other file inputs. */
+.exam-file-picker input[type="file"].hidden {
+  display: none !important;
+}

@@ -76,7 +76,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       title: 'EXAM PREPARATION',
       items: [
         { name: 'Question Paper Hub', icon: Library, path: '/question-papers' },
-        { name: 'Exam Preparation', icon: BookOpenCheck, path: '/modules/exam-prep' },
+        { name: 'Exam Preparation & Study Planner', icon: BookOpenCheck, path: '/modules/exam-prep' },
       ],
     },
     {
@@ -161,7 +161,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                     >
                       <div className="flex items-center gap-2.5 truncate">
                         <Icon className="w-4 h-4 shrink-0 opacity-70" />
-                        <span className="truncate">{item.name}</span>
+                        <span className="whitespace-normal text-left">{item.name}</span>
                       </div>
                       {item.badge && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded-md font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700/60">

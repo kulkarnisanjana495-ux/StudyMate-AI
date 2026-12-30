@@ -1,3 +1,5 @@
+import { ExamPreparationErrorBoundary } from './components/ExamPreparationErrorBoundary';
+import { ExamPreparationPage } from './pages/ExamPreparationPage';
 import { AptitudePracticePage } from './pages/AptitudePracticePage';
 import { PdfWorkspace } from './pages/PdfWorkspace';
 import { PdfStudyPage } from './pages/PdfStudyPage';
@@ -315,6 +317,18 @@ export default function App() {
                   </ProtectedRoute>
                 }
               />
+              <Route
+                path="/modules/exam-prep"
+                element={
+                  <ProtectedRoute>
+                    <ExamPreparationErrorBoundary>
+                      <ExamPreparationPage />
+                    </ExamPreparationErrorBoundary>
+                  </ProtectedRoute>
+                }
+              />
+              <Route path="/modules/study-planner" element={<Navigate to="/modules/exam-prep" replace />} />
+              <Route path="/study-planner" element={<Navigate to="/modules/exam-prep" replace />} />
               <Route
                 path="/modules/aptitude"
                 element={

@@ -4,21 +4,7 @@ export function aptitudeApiPlugin(): Plugin {
   return {
     name: 'studymate-aptitude-api',
     configureServer(server) {
-      const handlers = Promise.all([
-        import('./api/aptitude/generate.ts'),
-        import('./api/aptitude/attempt.ts'),
-        import('./api/aptitude/response.ts'),
-        import('./api/aptitude/reveal.ts'),
-        import('./api/aptitude/submit.ts'),
-        import('./api/aptitude/mistakes.ts'),
-        import('./api/aptitude/bookmarks.ts'),
-        import('./api/aptitude/daily.ts'),
-      ]).then(([start, attempt, response, reveal, submit, mistakes, bookmarks, daily]) => new Map([
-        ['/api/aptitude/generate', start.POST], ['/api/aptitude/attempt', attempt.POST],
-        ['/api/aptitude/response', response.POST], ['/api/aptitude/reveal', reveal.POST],
-        ['/api/aptitude/submit', submit.POST], ['/api/aptitude/mistakes', mistakes.POST],
-        ['/api/aptitude/bookmarks', bookmarks.POST], ['/api/aptitude/daily', daily.POST],
-      ]));
+      const handlers = import('./api/aptitude/[action].ts');
 
       server.middlewares.use((incoming, outgoing, next) => {
         const pathname = new URL(incoming.url || '/', 'http://localhost').pathname;
@@ -31,8 +17,7 @@ export function aptitudeApiPlugin(): Plugin {
         }
         void (async () => {
           try {
-            const route = (await handlers).get(pathname);
-            if (!route) { outgoing.statusCode = 404; outgoing.end('Not found'); return; }
+            const { POST: route } = await handlers;
             const parts: Buffer[] = [];
             for await (const part of incoming) parts.push(Buffer.isBuffer(part) ? part : Buffer.from(part));
             const headers = new Headers();

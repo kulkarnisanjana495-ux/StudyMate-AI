@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { afterEach, test } from 'node:test';
-import { POST as startAttempt } from '../api/aptitude/generate';
-import { POST as updateBookmarks } from '../api/aptitude/bookmarks';
-import { POST as saveResponse } from '../api/aptitude/response';
-import { POST as submitAttempt } from '../api/aptitude/submit';
+import { POST as startAttempt } from '../server/aptitude/routes/generate';
+import { POST as updateBookmarks } from '../server/aptitude/routes/bookmarks';
+import { POST as saveResponse } from '../server/aptitude/routes/response';
+import { POST as submitAttempt } from '../server/aptitude/routes/submit';
 import { APTITUDE_CATEGORIES, APTITUDE_TOPICS } from '../src/data/aptitudeSyllabus';
 import { APTITUDE_LEARNING_RESOURCES } from '../src/data/aptitudeResources';
 import { calculateSummary, type AptitudeQuestion, type AptitudeResponse } from '../src/services/aptitude/aptitudeService';

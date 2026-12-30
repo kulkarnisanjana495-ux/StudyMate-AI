@@ -1,3 +1,5 @@
+import {startReminders} from '../lib/reminderScheduler';
+import { disconnectDevice, syncDeviceOwner } from '../lib/studyPush';
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
 import {
   supabase,
@@ -37,8 +39,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [isConfigured, setIsConfigured] = useState<boolean>(isSupabaseConfigured());
-  const [error, setError] = useState<string | null>(null);
   const [passwordRecoveryActive, setPasswordRecoveryActive] = useState<boolean>(false);
+  const reminderUser = passwordRecoveryActive || user?.app_metadata?.account_role === 'admin' ? undefined : user?.id;
+  useEffect(() => {
+    if (loading || !isConfigured) return;
+    void syncDeviceOwner(reminderUser).catch(() => {});
+    if (reminderUser) return startReminders(reminderUser);
+  }, [loading, isConfigured, reminderUser]);
+
+  const [error, setError] = useState<string | null>(null);
   const [sessionSignInNonce, setSessionSignInNonce] = useState<number>(0);
   const activeUserIdRef = useRef<string | null>(null);
 
@@ -239,6 +248,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async (options?: SignOutOptions) => {
     try {
+      const owner = activeUserIdRef.current;
+      if (owner) {
+        // Notification cleanup must never block session revocation indefinitely.
+        await Promise.race([disconnectDevice(owner).catch(() => {}), new Promise(resolve => setTimeout(resolve, 1500))]);
+      }
       if (!options?.skipRemote) {
         const { error: signOutError } = await supabase.auth.signOut();
         if (signOutError) {

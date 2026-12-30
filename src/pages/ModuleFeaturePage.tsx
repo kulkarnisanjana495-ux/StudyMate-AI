@@ -3,7 +3,6 @@ import { Navigate, useParams, useNavigate } from 'react-router-dom';
 import {
   FileText,
   Award,
-  BookOpenCheck,
   TrendingUp,
   Sparkles,
   CheckCircle2,
@@ -74,22 +73,6 @@ const MODULE_REGISTRY: Record<string, ModuleDetails> = {
     ],
     sampleActions: ['Launch timed mock test', 'Review previous scorecards', 'Analyze time per question'],
   },
-  'exam-prep': {
-    id: 'exam-prep',
-    title: 'Exam Preparation',
-    tagline: 'Comprehensive chapter revisions & formula cheat sheets',
-    category: 'Readiness',
-    icon: BookOpenCheck,
-    overview:
-      'A structured readiness cockpit designed for the 2 weeks leading up to finals. Curates essential definitions, high-frequency derivations, and critical diagrams.',
-    keyFeatures: [
-      'High-weightage topic heatmaps based on past trends',
-      'Formula sheets & key theorem flashcards',
-      'Must-solve problem sets per subject module',
-      'Checklist tracking of completed syllabus units',
-    ],
-    sampleActions: ['View high-weightage topics', 'Download formula cheat sheet', 'Track syllabus checklist'],
-  },
   analytics: {
     id: 'analytics',
     title: 'Progress & Analytics',
@@ -114,7 +97,7 @@ export const ModuleFeaturePage: React.FC = () => {
   const { profile } = useAuth();
 
   if (moduleId === 'ai-tutor') return <AITutorPage />;
-  if (['question-generator', 'study-planner', 'revision', 'pyq-analyzer'].includes(moduleId || '')) {
+  if (['question-generator', 'revision', 'pyq-analyzer'].includes(moduleId || '')) {
     return <Navigate to="/dashboard" replace />;
   }
 

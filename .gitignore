@@ -15,7 +15,7 @@ supabase/.temp/
 *.zip
 *.dump
 *.sql.gz
-*.bak
+*.bak*
 *.tmp
 *.tsbuildinfo
 *.pem
@@ -27,3 +27,5 @@ playwright-report/
 test-results/
 /*backup*.sql
 /*dump*.sql
+.tsupgrader/
+test_output.txt
