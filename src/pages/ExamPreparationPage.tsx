@@ -10,9 +10,9 @@ const savedDifficulty = (value?: string | null): ExamDifficulty | undefined =>
 const savedPreparation = (value?: string | null): PreparationLevel | undefined =>
   ({ beginner: 'Beginner', intermediate: 'Intermediate', advanced: 'Well Prepared', wellprepared: 'Well Prepared' } as Record<string, PreparationLevel>)[value?.toLowerCase().replace(/[\s_-]/g, '') || ''];
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { identifyTimetableDocument, MAX_TIMETABLE_UPLOAD_SIZE, UNSUPPORTED_TIMETABLE_FILE_MESSAGE, validateTimetableUploadFile } from '../services/ai/timetableDocumentExtractor';
+import { identifyTimetableDocument, MAX_TIMETABLE_UPLOAD_SIZE, validateTimetableUploadFile } from '../services/ai/timetableDocumentExtractor';
 
-const TIMETABLE_UPLOAD_HELPER_TEXT = 'Upload a .pdf, .doc, or .docx exam timetable (up to 12 MB).';
+const TIMETABLE_UPLOAD_HELPER_TEXT = 'Upload a .doc or .docx exam timetable (up to 12 MB).';
 import { getTimetableDocumentSubjects, isExcludedTimetableSubject, partitionTimetableCards } from '../services/ai/timetableDocumentDisplay.js';
 import {
   loadExamStudyPlanTasks,
@@ -2197,8 +2197,8 @@ export const ExamPreparationPage: React.FC = () => {
         setShowExtractionHelp(false);
         continue;
       }
-      if (!await validateTimetableUploadFile(file)) {
-        setAnalysisNotice(UNSUPPORTED_TIMETABLE_FILE_MESSAGE);
+      if (!/\.(doc|docx)$/i.test(file.name) || !await validateTimetableUploadFile(file)) {
+        setAnalysisNotice('Please upload a valid Word document (.doc or .docx) up to 12 MB.');
         setShowExtractionHelp(false);
         continue;
       }
@@ -2427,7 +2427,7 @@ export const ExamPreparationPage: React.FC = () => {
       } else if (errorMessage === 'NO_TIMETABLE_ENTRIES') {
         setAnalysisNotice('No exam entries were detected. Please review the document or upload another timetable.');
       } else if (errorMessage === 'UNSUPPORTED_FILE') {
-        setAnalysisNotice(UNSUPPORTED_TIMETABLE_FILE_MESSAGE);
+        setAnalysisNotice('Please upload a valid Word document (.doc or .docx) up to 12 MB.');
       } else if (errorMessage === 'DOCUMENT_TOO_MANY_PAGES') {
         setAnalysisNotice('This PDF has too many pages to extract safely. Upload a shorter timetable document.');
       } else if (errorMessage === 'DOCUMENT_EMPTY') {
@@ -4391,13 +4391,13 @@ export const ExamPreparationPage: React.FC = () => {
           <div className="mt-5 flex justify-center">
             <label className="exam-file-picker cursor-pointer rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-indigo-500/20">
               Choose File
-              <input ref={fileInputRef} type="file" disabled={isAnalyzing} accept=".pdf,application/pdf,.doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" className="hidden" onChange={(event) => {
+              <input ref={fileInputRef} type="file" disabled={isAnalyzing} accept=".doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" className="hidden" onChange={(event) => {
                 void handleFileSelection(event.target.files);
                 event.target.value = '';
               }} />
             </label>
           </div>
-          <p className="mt-4 text-xs text-slate-500 dark:text-slate-400">Supported formats: Word (DOC, DOCX) and text-based PDF (maximum 12 MB)</p>
+          <p className="mt-4 text-xs text-slate-500 dark:text-slate-400">Supported formats: Word (DOC, DOCX) (maximum 12 MB)</p>
           {isAnalyzing && <p role="status" className="mt-3 text-sm font-medium text-indigo-700 dark:text-indigo-300">Processing timetable...</p>}
           {analysisNotice && <div role="alert" className="mx-auto mt-4 max-w-2xl rounded-xl border border-amber-200 bg-amber-50 p-3 text-left text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
             <p>{analysisNotice}</p>
