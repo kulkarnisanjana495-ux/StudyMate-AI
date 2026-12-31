@@ -158,7 +158,8 @@ export function SharedStudy({token}:{token:string}){
   const [conversationOnly,setConversationOnly]=useState(false);
   const [saving,setSaving]=useState(false);
   const [notice,setNotice]=useState('');
-  const refresh=React.useRef(()=>{});
+  const savingRef=React.useRef(false);
+  const refresh=React.useRef<()=>Promise<void>>(async()=>{});
   useEffect(()=>{
     let generation=0,version:number|null=null;
     let viewer:string|null|undefined;
@@ -176,8 +177,8 @@ export function SharedStudy({token}:{token:string}){
         if(seq===generation)setDoc(result.data);
       }else setDoc(null);
     }
-    const reload=()=>void read(true);
-    refresh.current=reload;
+    const reload=()=>{if(!savingRef.current)void read(true)};
+    refresh.current=()=>read(true);
     reload();
     const {data:{subscription}}=supabase.auth.onAuthStateChange((event,session)=>{
       const next=session?.user.id??null;
@@ -185,22 +186,27 @@ export function SharedStudy({token}:{token:string}){
       if(event==='SIGNED_OUT'||(event==='SIGNED_IN' && viewer!==next)){
         viewer=next;
         setDoc(null);setView(undefined);setDraft(undefined);version=null;
-        queueMicrotask(reload);
+        queueMicrotask(()=>void read(true));
       }
     });
-    const timer=setInterval(()=>{if(!document.hidden)void read()},10000);
+    const timer=setInterval(()=>{if(!document.hidden && !savingRef.current)void read()},10000);
     window.addEventListener('focus',reload);window.addEventListener('pageshow',reload);
     return ()=>{generation++;subscription.unsubscribe();clearInterval(timer);window.removeEventListener('focus',reload);window.removeEventListener('pageshow',reload)};
   },[token]);
   const canEdit=view?.mode==='edit' && !!view.document;
   async function save(input:Draft){
-    if(voice.recording || view?.mode!=='edit' || (input.index!==null&&!canEdit) || saving || input.version!==view.version)return;
+    if(savingRef.current || voice.recording || view?.mode!=='edit' || (input.index!==null&&!canEdit) || saving || input.version!==view.version)return;
+    savingRef.current=true;
     setSaving(true);setNotice('');
     try{
       await editSharedTurn({shareToken:token,shareVersion:input.version,editIndex:input.index,conversationOnly:input.index===null&&(!view.document||conversationOnly),question:input.question,marks:input.marks});
       setDraft(undefined);setNotice('Shared conversation updated.');
     }catch(e){setNotice(e instanceof Error?e.message:'Could not update shared notes.')}
-    finally{setSaving(false);refresh.current()}
+    finally {
+      try { await refresh.current(); }
+      catch { setNotice('Refresh to check the latest shared version before retrying.'); }
+      finally { savingRef.current=false;setSaving(false); }
+    }
   }
   function editor(index:number|null){
     if(view?.mode!=='edit'||(index!==null&&!canEdit))return null;

@@ -164,7 +164,7 @@ export const LiveQuizArenaAdminLayout: React.FC = () => {
     return (
       <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors">
         <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 dark:border-slate-800 dark:bg-slate-900/90 backdrop-blur-md transition-colors">
-          <div className="mx-auto flex min-h-16 max-w-[1600px] items-center justify-between gap-4 px-4 sm:px-6">
+          <div className="mx-auto flex min-h-16 max-w-[1600px] flex-wrap items-center justify-between gap-2 px-4 py-2 sm:gap-4 sm:px-6">
             <Link to="/live-quiz-arena/admin" className="flex items-center gap-3">
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white">
                 <Radio className="h-5 w-5" />
@@ -219,7 +219,7 @@ export const LiveQuizArenaAdminLayout: React.FC = () => {
               <span className="block text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">Admin Portal</span>
             </div>
           </Link>
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
             {themeToggleButton}
             <span className="text-xs">{user?.email_confirmed_at ? 'Email Verified' : 'Email Not Verified'}</span>
             <AdminProfileMenu

@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import React, { useState } from 'react';
 import { signInWithGoogle, signInWithGithub } from '../services/auth/authService';
 import { Alert } from './ui/Alert';
@@ -8,6 +9,7 @@ interface OAuthButtonsProps {
 }
 
 export const OAuthButtons: React.FC<OAuthButtonsProps> = ({ onError, next }) => {
+  const [choice, setChoice] = useState<'google' | 'github'>();
   const [loadingProvider, setLoadingProvider] = useState<'google' | 'github' | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -38,6 +40,14 @@ export const OAuthButtons: React.FC<OAuthButtonsProps> = ({ onError, next }) => 
     }
   };
 
+  if (choice) return <div className="space-y-3 text-sm">
+    <p>First time here? Register your administrator details before connecting {choice === 'google' ? 'Google' : 'GitHub'}.</p>
+    <Link className="block rounded-xl bg-indigo-600 px-4 py-3 text-center font-semibold text-white" to={'/admin/signup?provider=' + choice}>Register a new administrator</Link>
+    <button type="button" className="w-full rounded-xl border p-3" disabled={!!loadingProvider}
+      onClick={choice === 'google' ? handleGoogle : handleGithub}>Sign in to an existing administrator account</button>
+    {localError && <Alert variant="error">{localError}</Alert>}
+    <button type="button" disabled={!!loadingProvider} onClick={()=>setChoice(undefined)}>Cancel</button>
+  </div>;
   return (
     <div className="space-y-3 w-full">
       {localError && (
@@ -49,7 +59,7 @@ export const OAuthButtons: React.FC<OAuthButtonsProps> = ({ onError, next }) => 
       {/* Google Button */}
       <button
         type="button"
-        onClick={handleGoogle}
+        onClick={next === '/live-quiz-arena/admin' ? () => setChoice('google') : handleGoogle}
         disabled={loadingProvider !== null}
         aria-label="Continue with Google"
         className="w-full flex items-center justify-center gap-3 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-sm font-semibold transition-all shadow-xs hover:border-slate-400 dark:hover:border-slate-600 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
@@ -87,7 +97,7 @@ export const OAuthButtons: React.FC<OAuthButtonsProps> = ({ onError, next }) => 
       {/* GitHub Button */}
       <button
         type="button"
-        onClick={handleGithub}
+        onClick={next === '/live-quiz-arena/admin' ? () => setChoice('github') : handleGithub}
         disabled={loadingProvider !== null}
         aria-label="Continue with GitHub"
         className="w-full flex items-center justify-center gap-3 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-sm font-semibold transition-all shadow-xs hover:border-slate-400 dark:hover:border-slate-600 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"

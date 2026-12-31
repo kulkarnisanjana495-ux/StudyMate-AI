@@ -1,3 +1,4 @@
+import { academicDepth, markedExplanation } from '../_shared/academicDepth.ts';
 import {
   classifyDiagramRequest,
   DIAGRAM_ONLY_DISCLAIMER,
@@ -278,7 +279,7 @@ export function buildTutorPromptComponents(input: {
           ? 'draw_only'
           : 'explain_and_draw'
         : classifyDiagramRequest(input.question));
-  const hasMarks =
+  const hasMarks = markedExplanation(input.question) &&
     input.marks !== null &&
     input.marks !== undefined &&
     Number.isFinite(Number(input.marks)) &&
@@ -293,7 +294,7 @@ export function buildTutorPromptComponents(input: {
   const metadataHeader = [
     tutorDifficultyGuidance(input.expertise),
     hasMarks
-      ? `Requested answer length: ${markCount} marks. ${tutorMarkGuidance(markCount)}`
+      ? `Requested answer length: ${markCount} marks. ${tutorMarkGuidance(markCount)} ${academicDepth(markCount, input.question)}`
       : 'Answer depth: Provide a clear, complete, unrestricted conceptual explanation tailored strictly to the requested difficulty level without mentioning marks or exam-mark caps.',
     archetypeStructureGuidance(archetype, markCount),
     tutorFormattingGuidance(markCount),

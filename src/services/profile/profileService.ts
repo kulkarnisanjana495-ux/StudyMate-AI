@@ -181,6 +181,10 @@ export async function fetchProfile(userId: string): Promise<Profile | null> {
     let data: any = null;
     let error: any = null;
 
+    // Independent of the profile column compatibility retries.
+    const academic = Promise.resolve(supabase.from('live_quiz_student_requests')
+      .select('*').eq('user_id', userId).order('created_at', { ascending: false })
+      .limit(1).maybeSingle()).then(result => result.data, () => null);
     let result;
     if (arenaProfileColumnsSupported === false) {
       result = await supabase
@@ -224,17 +228,8 @@ export async function fetchProfile(userId: string): Promise<Profile | null> {
 
     const profileData = data as Profile | null;
 
-    // Retrieve submitted academic details from live_quiz_student_requests
     try {
-      const { data: reqData } = await supabase
-        .from('live_quiz_student_requests')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      return mergeStudentAcademicDetails(profileData, reqData);
+      return mergeStudentAcademicDetails(profileData, await academic);
     } catch {
       return profileData ? mergeStudentAcademicDetails(profileData, null) : null;
     }

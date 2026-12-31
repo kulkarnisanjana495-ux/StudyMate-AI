@@ -193,6 +193,7 @@ export const AITutorPage: React.FC = () => {
   }, []);
 
   const clearActive = () => {
+    if (inFlightSubmitRef.current) return;
     stopSpeaking();
     conversationLoadSequence.current += 1;
     setConversation(null);
@@ -633,6 +634,7 @@ export const AITutorPage: React.FC = () => {
         : 'Save the generated response before switching conversations.');
       return;
     }
+    if (inFlightSubmitRef.current) return;
     const loadSequence = ++conversationLoadSequence.current;
     stopSpeaking();
     setError('');
@@ -831,6 +833,8 @@ export const AITutorPage: React.FC = () => {
     const activeExpertise: TutorExpertise = input.difficulty || expertise || conversation?.expertise_level || 'intermediate';
     const isInteractiveQuizLaunch = input.quizMode === 'interactive';
     inFlightSubmitRef.current = true;
+    const previousChoice = pendingClarification;
+    setPendingClarification(null);
     setBusy(true);
     setError('');
     setNotice('');
@@ -930,6 +934,7 @@ export const AITutorPage: React.FC = () => {
         setCustomMarks('');
         setError('The answer was generated and is shown below, but history did not save it. Retry saving without generating it again.');
       } else {
+        if (previousChoice) setPendingClarification(previousChoice);
         setError(
           (askError instanceof Error ? askError.message : 'AI Tutor could not answer.') +
             (targetConversation ? ' Your question is still preserved; please retry.' : ''),
@@ -1576,7 +1581,7 @@ export const AITutorPage: React.FC = () => {
           <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">AI Tutor</h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Ask anything. Add a PDF when you want answers grounded in your notes.</p>
         </div>
-        <Button type="button" variant="outline" disabled={Boolean(pendingSaveMessages)} leftIcon={<Plus className="h-4 w-4" />} onClick={clearActive}>New conversation</Button>
+        <Button type="button" variant="outline" disabled={busy || Boolean(pendingSaveMessages)} leftIcon={<Plus className="h-4 w-4" />} onClick={clearActive}>New conversation</Button>
       </header>
       {error && <Alert variant="error" title="AI Tutor issue" onDismiss={() => setError('')}>{error}</Alert>}
       {pendingSaveMessages && <div className="flex justify-end"><Button type="button" size="sm" isLoading={busy} disabled={busy} onClick={() => void retrySaveGeneratedAnswer()}>Retry saving response</Button></div>}
@@ -1641,7 +1646,8 @@ export const AITutorPage: React.FC = () => {
                 onCancel={handleClarificationCancel}
               />
             )}
-            {!pendingClarification && (
+            {busy && inFlightSubmitRef.current && <p role="status" className="rounded-xl bg-indigo-50 p-4 font-medium text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">Generating your answer...</p>}
+            {!pendingClarification && !inFlightSubmitRef.current && (
               <TutorPromptComposer
                 value={prompt}
                 onChange={setPrompt}
@@ -2046,7 +2052,8 @@ export const AITutorPage: React.FC = () => {
                   onCancel={handleClarificationCancel}
                 />
               )}
-              {!pendingClarification && (
+              {busy && inFlightSubmitRef.current && <p role="status" className="rounded-xl bg-indigo-50 p-4 font-medium text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">Generating your answer...</p>}
+            {!pendingClarification && !inFlightSubmitRef.current && (
               <TutorPromptComposer
                 label="Question"
                 value={prompt}

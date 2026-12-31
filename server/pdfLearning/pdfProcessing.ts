@@ -1,17 +1,20 @@
 import { createCanvas } from '@napi-rs/canvas';
 import {analyzeFigurePage,type FigurePage} from './figureRegions.ts';
 import {readLayouts,analysisScale} from './figureLayout.ts';
+// Node PDF.js reads the registered WorkerMessageHandler before trying its
+// relative dynamic import, which a serverless file tracer can miss.
+import 'pdfjs-dist/legacy/build/pdf.worker.mjs';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 export type ExtractedPage = { page_number: number; text: string };
 export type RenderedPdfPage = { page_number: number; page_numbers: number[]; mime_type: 'image/jpeg'; image_data: string };
 
 export async function extractPdfPages(data: Uint8Array): Promise<{ pages: ExtractedPage[]; totalPages: number }> {
-  const task = getDocument({ data: data.slice(), useSystemFonts: true, disableFontFace: true });
-  const pdf = await task.promise;
-  const totalPages = pdf.numPages;
-  const pages: ExtractedPage[] = [];
+  const task = getDocument({ data: new Uint8Array(data), useSystemFonts: true, disableFontFace: true });
   try {
+    const pdf = await task.promise;
+    const totalPages = pdf.numPages;
+    const pages: ExtractedPage[] = [];
     for (let pageNumber = 1; pageNumber <= totalPages; pageNumber += 1) {
       const page = await pdf.getPage(pageNumber);
       const textContent = await page.getTextContent();
@@ -26,12 +29,12 @@ export async function extractPdfPages(data: Uint8Array): Promise<{ pages: Extrac
         const newline = prev && (prev.hasEOL || Math.abs(prev.transform[5]-item.transform[5])>Math.max(3,item.height*.65));
         const gap = prev && item.transform[4]-prev.transform[4]-prev.width;
         return (newline ? '\n' : gap>15 ? '\t' : gap>1 ? ' ' : '') + item.str;
-      }).join('').normalize('NFC').replace(/(\p{Ll})-\s*\n\s*(?=\p{Ll})/gu,'$1').trim();
+      }).join('').replaceAll('\0', '').normalize('NFC').replace(/(\p{Ll})-\s*\n\s*(?=\p{Ll})/gu,'$1').trim();
       pages.push({ page_number: pageNumber, text });
       page.cleanup();
     }
+    return { pages, totalPages };
   } finally { await task.destroy(); }
-  return { pages, totalPages };
 }
 
 /** Render only the pages selected by RAG. The small, bounded JPEGs are sent to the vision-capable providers. */
@@ -49,10 +52,10 @@ export function verifiedCrop(predicted:string|undefined, ink:string|undefined, s
 }
 
 export async function renderPdfPages(data: Uint8Array, requestedPages: number[] | ((pageCount: number) => number[]), maxPages = 12, inkBounds?:Map<number,string>,layouts?:Map<number,FigurePage>): Promise<RenderedPdfPage[]> {
-  const task = getDocument({ data: data.slice(), useSystemFonts: true, disableFontFace: true });
-  const pdf = await task.promise;
-  const pages: RenderedPdfPage[] = [];
+  const task = getDocument({ data: new Uint8Array(data), useSystemFonts: true, disableFontFace: true });
   try {
+    const pdf = await task.promise;
+    const pages: RenderedPdfPage[] = [];
     const requested = typeof requestedPages === 'function' ? requestedPages(pdf.numPages) : requestedPages;
     const pageNumbers = Array.from(new Set(requested.filter((n) => Number.isInteger(n) && n > 0 && n <= pdf.numPages))).slice(0, Math.min(12, Math.max(0, maxPages)));
     const rowMap=layouts?await readLayouts(pdf,pageNumbers):undefined;
@@ -100,8 +103,8 @@ export async function renderPdfPages(data: Uint8Array, requestedPages: number[] 
       }
       if (sheet) pages.push({ page_number: group[0], page_numbers: group, mime_type: 'image/jpeg', image_data: sheet.toBuffer('image/jpeg', 78).toString('base64') });
     }
+    return pages;
   } finally { await task.destroy(); }
-  return pages;
 }
 
 const CHUNK_LENGTH = 1200;
@@ -113,10 +116,12 @@ export function chunkPages(pages: ExtractedPage[], documentId: string, userId: s
     while (start < page.text.length) {
       let end = Math.min(start + CHUNK_LENGTH, page.text.length);
       if (end < page.text.length) { const line = page.text.lastIndexOf('\n', end); const boundary = line > start + CHUNK_LENGTH / 2 ? line : page.text.lastIndexOf(' ', end); if (boundary > start + CHUNK_LENGTH / 2) end = boundary; }
+      if (end < page.text.length && /[\uD800-\uDBFF]/.test(page.text[end-1])) end--;
       const content = page.text.slice(start, end).trim();
       if (content) chunks.push({ document_id: documentId, user_id: userId, page_number: page.page_number, chunk_index: chunkIndex++, content });
       if (end >= page.text.length) break;
       start = Math.max(start + 1, end - CHUNK_OVERLAP);
+      if (/[\uDC00-\uDFFF]/.test(page.text[start])) start++;
     }
   }
   return chunks;

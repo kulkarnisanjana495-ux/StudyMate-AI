@@ -72,7 +72,7 @@ export const VerifyEmailPage: React.FC = () => {
   return (
     <div className="max-w-md mx-auto py-8 sm:py-12">
       <div className="mb-4 flex items-center justify-start">
-        <BackButton fallback={isAdmin ? '/admin/login' : '/login'} label={isAdmin ? 'Back to Admin Login' : 'Back to Login'} />
+        <BackButton onClick={() => navigate(isAdmin ? '/admin/login' : '/login', { replace: true })} fallback={isAdmin ? '/admin/login' : '/login'} label={isAdmin ? 'Back to Admin Login' : 'Back to Login'} />
       </div>
 
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm text-center">

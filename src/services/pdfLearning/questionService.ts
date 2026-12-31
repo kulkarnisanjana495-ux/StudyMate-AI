@@ -65,14 +65,22 @@ export function createShareLink(turn:string,whole:boolean,mode:'read'|'edit',day
 async function postPdfRequest<T>(path: string, body: unknown,generation=true): Promise<T> {
   const { data, error } = await supabase.auth.getSession();
   if (error || !data.session?.access_token) throw new Error('Your session expired. Sign in again to continue.');
+  const preparing = path === '/api/pdf-learning/process';
   const response = await fetch(path, {
+    signal: preparing ? AbortSignal.timeout(65_000) : undefined,
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${data.session.access_token}`,
     },
     body: JSON.stringify(body),
+  }).catch(error => {
+    if (!preparing) throw error;
+    throw new Error(error?.name === 'TimeoutError'
+      ? 'Processing timed out. Refresh the library and retry the saved PDF once the processing lock expires.'
+      : 'Connection lost. Refresh the library and retry processing the saved PDF.');
   });
+  if (preparing && response.status === 504) throw new Error('Processing timed out. Refresh the library before retrying the saved PDF.');
   if(generation && path==='/api/pdf-learning/answer' && (
     (response.ok && response.headers.get('X-PDF-Generation')!=='pdf-rag-v2') ||
     (response.status>=500 && !response.headers.has('X-PDF-Request-Id'))
@@ -85,7 +93,9 @@ async function postPdfRequest<T>(path: string, body: unknown,generation=true): P
 }
 
 export async function processPdfDocument(documentId: string,reindex=false): Promise<{ status: string; pages?: number; chunks?: number }> {
-  return postPdfRequest('/api/pdf-learning/process', { documentId,reindex });
+  const result = await postPdfRequest<{ status:string; pages?:number; chunks?:number }>('/api/pdf-learning/process', { documentId,reindex });
+  if (result.status !== 'ready') throw new Error('The PDF processing service returned an invalid response. Refresh before retrying.');
+  return result;
 }
 
 export async function askPdfQuestion(input: {

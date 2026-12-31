@@ -1,9 +1,5 @@
 import { ExamPreparationErrorBoundary } from './components/ExamPreparationErrorBoundary';
-import { ExamPreparationPage } from './pages/ExamPreparationPage';
-import { AptitudePracticePage } from './pages/AptitudePracticePage';
-import { PdfWorkspace } from './pages/PdfWorkspace';
-import { PdfStudyPage } from './pages/PdfStudyPage';
-import { PdfLearningPage } from './pages/PdfLearningPage';
+
 import React, { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './hooks/useAuth';
@@ -12,43 +8,75 @@ import { AppLayout } from './layouts/AppLayout';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { SessionTimeoutController } from './components/SessionTimeoutController';
 
-// Pages
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
-import { SignupPage } from './pages/SignupPage';
-import { AdminSignupPage } from './pages/AdminSignupPage';
-import { AdminSecretSelectionPage } from './pages/AdminSecretSelectionPage';
-import { AdminForgotPasswordPage } from './pages/AdminForgotPasswordPage';
-import { AdminResetPasswordPage } from './pages/AdminResetPasswordPage';
-import { AdminForgotSecretKeyPage } from './pages/AdminForgotSecretKeyPage';
-import { AdminResetSecretKeyPage } from './pages/AdminResetSecretKeyPage';
-import { VerifyEmailPage } from './pages/VerifyEmailPage';
-import { AuthCallbackPage } from './pages/AuthCallbackPage';
-import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
-import { ResetPasswordPage } from './pages/ResetPasswordPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { ProfilePage } from './pages/ProfilePage';
-import { CompleteProfilePage } from './pages/CompleteProfilePage';
-import { ModuleFeaturePage } from './pages/ModuleFeaturePage';
-import { QuestionPaperHubPage } from './pages/QuestionPaperHubPage';
-import { PublicProfilePage } from './pages/PublicProfilePage';
-import { SharedAITutorPage } from './pages/SharedAITutorPage';
-import { QuizMockPage } from './pages/QuizMockPage';
-import { LiveQuizArenaAdminLayout } from './pages/LiveQuizArenaAdminLayout';
-import { LiveQuizArenaDashboardPage } from './pages/LiveQuizArenaDashboardPage';
-import { LiveQuizArenaQuizEditorPage } from './pages/LiveQuizArenaQuizEditorPage';
-import { LiveQuizArenaQuizListPage } from './pages/LiveQuizArenaQuizListPage';
-import { LiveQuizArenaQuestionManagementPage } from './pages/LiveQuizArenaQuestionManagementPage';
-import { LiveQuizArenaHostingPage } from './pages/LiveQuizArenaHostingPage';
-import { LiveQuizArenaStudentDashboardPage } from './pages/LiveQuizArenaStudentDashboardPage';
-import { LiveQuizArenaWaitingRoomPage } from './pages/LiveQuizArenaWaitingRoomPage';
-import { LiveQuizArenaAttemptPage } from './pages/LiveQuizArenaAttemptPage';
-import { LiveQuizArenaResultsPage } from './pages/LiveQuizArenaResultsPage';
-import { LiveQuizArenaStudentResultsPage } from './pages/LiveQuizArenaStudentResultsPage';
-import { LiveQuizArenaAdminProfilePage } from './pages/LiveQuizArenaAdminProfilePage';
-import { LiveQuizArenaAdminProfileEditPage } from './pages/LiveQuizArenaAdminProfileEditPage';
-import { LiveQuizArenaStudentApprovalPage } from './pages/LiveQuizArenaStudentApprovalPage';
-import { LiveQuizArenaSecurityAlertsPage } from './pages/LiveQuizArenaSecurityAlertsPage';
+
+// Keep the router mounted while the requested module loads. Cache code only.
+function loadPage<P extends object>(load: () => Promise<React.ComponentType<P>>) {
+  let pending: ReturnType<typeof load> | undefined;
+  let loaded: React.ComponentType<P> | undefined;
+  return function RoutePage(props: P) {
+    const [Page, setPage] = React.useState(() => loaded);
+    const [failed, setFailed] = React.useState(false);
+    useEffect(() => {
+      if (Page) return;
+      let active = true;
+      pending ??= load();
+      pending.then(module => {
+        loaded = module;
+        if (active) setPage(() => module);
+      }, () => {
+        pending = undefined;
+        if (active) setFailed(true);
+      });
+      return () => { active = false; };
+    }, [Page]);
+    if (Page) return <Page {...props} />;
+    return <div role="status" className="grid min-h-48 place-items-center p-4 text-indigo-700 dark:text-indigo-300">
+      {failed ? <button onClick={() => window.location.reload()}>Module unavailable. Reload page</button> : 'Loading module...'}
+    </div>;
+  };
+}
+
+const ExamPreparationPage = loadPage(() => import('./pages/ExamPreparationPage').then(m => m.ExamPreparationPage));
+const AptitudePracticePage = loadPage(() => import('./pages/AptitudePracticePage').then(m => m.AptitudePracticePage));
+const PdfWorkspace = loadPage(() => import('./pages/PdfWorkspace').then(m => m.PdfWorkspace));
+const PdfStudyPage = loadPage(() => import('./pages/PdfStudyPage').then(m => m.PdfStudyPage));
+const PdfLearningPage = loadPage(() => import('./pages/PdfLearningPage').then(m => m.PdfLearningPage));
+const SignupPage = loadPage(() => import('./pages/SignupPage').then(m => m.SignupPage));
+const AdminSignupPage = loadPage(() => import('./pages/AdminSignupPage').then(m => m.AdminSignupPage));
+const AdminSecretSelectionPage = loadPage(() => import('./pages/AdminSecretSelectionPage').then(m => m.AdminSecretSelectionPage));
+const AdminForgotPasswordPage = loadPage(() => import('./pages/AdminForgotPasswordPage').then(m => m.AdminForgotPasswordPage));
+const AdminResetPasswordPage = loadPage(() => import('./pages/AdminResetPasswordPage').then(m => m.AdminResetPasswordPage));
+const AdminForgotSecretKeyPage = loadPage(() => import('./pages/AdminForgotSecretKeyPage').then(m => m.AdminForgotSecretKeyPage));
+const AdminResetSecretKeyPage = loadPage(() => import('./pages/AdminResetSecretKeyPage').then(m => m.AdminResetSecretKeyPage));
+const VerifyEmailPage = loadPage(() => import('./pages/VerifyEmailPage').then(m => m.VerifyEmailPage));
+const AuthCallbackPage = loadPage(() => import('./pages/AuthCallbackPage').then(m => m.AuthCallbackPage));
+const ForgotPasswordPage = loadPage(() => import('./pages/ForgotPasswordPage').then(m => m.ForgotPasswordPage));
+const ResetPasswordPage = loadPage(() => import('./pages/ResetPasswordPage').then(m => m.ResetPasswordPage));
+const DashboardPage = loadPage(() => import('./pages/DashboardPage').then(m => m.DashboardPage));
+const ProfilePage = loadPage(() => import('./pages/ProfilePage').then(m => m.ProfilePage));
+const CompleteProfilePage = loadPage(() => import('./pages/CompleteProfilePage').then(m => m.CompleteProfilePage));
+const ModuleFeaturePage = loadPage(() => import('./pages/ModuleFeaturePage').then(m => m.ModuleFeaturePage));
+const QuestionPaperHubPage = loadPage(() => import('./pages/QuestionPaperHubPage').then(m => m.QuestionPaperHubPage));
+const PublicProfilePage = loadPage(() => import('./pages/PublicProfilePage').then(m => m.PublicProfilePage));
+const SharedAITutorPage = loadPage(() => import('./pages/SharedAITutorPage').then(m => m.SharedAITutorPage));
+const QuizMockPage = loadPage(() => import('./pages/QuizMockPage').then(m => m.QuizMockPage));
+const LiveQuizArenaAdminLayout = loadPage(() => import('./pages/LiveQuizArenaAdminLayout').then(m => m.LiveQuizArenaAdminLayout));
+const LiveQuizArenaDashboardPage = loadPage(() => import('./pages/LiveQuizArenaDashboardPage').then(m => m.LiveQuizArenaDashboardPage));
+const LiveQuizArenaQuizEditorPage = loadPage(() => import('./pages/LiveQuizArenaQuizEditorPage').then(m => m.LiveQuizArenaQuizEditorPage));
+const LiveQuizArenaQuizListPage = loadPage(() => import('./pages/LiveQuizArenaQuizListPage').then(m => m.LiveQuizArenaQuizListPage));
+const LiveQuizArenaQuestionManagementPage = loadPage(() => import('./pages/LiveQuizArenaQuestionManagementPage').then(m => m.LiveQuizArenaQuestionManagementPage));
+const LiveQuizArenaHostingPage = loadPage(() => import('./pages/LiveQuizArenaHostingPage').then(m => m.LiveQuizArenaHostingPage));
+const LiveQuizArenaStudentDashboardPage = loadPage(() => import('./pages/LiveQuizArenaStudentDashboardPage').then(m => m.LiveQuizArenaStudentDashboardPage));
+const LiveQuizArenaWaitingRoomPage = loadPage(() => import('./pages/LiveQuizArenaWaitingRoomPage').then(m => m.LiveQuizArenaWaitingRoomPage));
+const LiveQuizArenaAttemptPage = loadPage(() => import('./pages/LiveQuizArenaAttemptPage').then(m => m.LiveQuizArenaAttemptPage));
+const LiveQuizArenaResultsPage = loadPage(() => import('./pages/LiveQuizArenaResultsPage').then(m => m.LiveQuizArenaResultsPage));
+const LiveQuizArenaStudentResultsPage = loadPage(() => import('./pages/LiveQuizArenaStudentResultsPage').then(m => m.LiveQuizArenaStudentResultsPage));
+const LiveQuizArenaAdminProfilePage = loadPage(() => import('./pages/LiveQuizArenaAdminProfilePage').then(m => m.LiveQuizArenaAdminProfilePage));
+const LiveQuizArenaAdminProfileEditPage = loadPage(() => import('./pages/LiveQuizArenaAdminProfileEditPage').then(m => m.LiveQuizArenaAdminProfileEditPage));
+const LiveQuizArenaStudentApprovalPage = loadPage(() => import('./pages/LiveQuizArenaStudentApprovalPage').then(m => m.LiveQuizArenaStudentApprovalPage));
+const LiveQuizArenaSecurityAlertsPage = loadPage(() => import('./pages/LiveQuizArenaSecurityAlertsPage').then(m => m.LiveQuizArenaSecurityAlertsPage));
 
 // Route listener to automatically route password recovery tokens
 class AttemptPageErrorBoundary extends React.Component<

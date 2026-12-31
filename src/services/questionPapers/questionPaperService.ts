@@ -23,7 +23,8 @@ export async function validateQuestionPaperPdfContent(file: File): Promise<strin
 
 export async function listQuestionPapers(
   filters: QuestionPaperFilters,
-  uploaderId?: string
+  uploaderId?: string,
+  offset = 0
 ): Promise<QuestionPaper[]> {
   let query = supabase
     .from('question_papers')
@@ -39,8 +40,11 @@ export async function listQuestionPapers(
   if (filters.examYear) query = query.eq('exam_year', Number(filters.examYear));
   if (filters.examType) query = query.eq('exam_type', filters.examType);
 
-  const { data, error } = await query;
+  // Fetch metadata only. Stable ordering prevents ties between adjacent pages.
+  const pageSize = 500;
+  const { data, error } = await query.order('id').range(offset, offset + pageSize - 1);
   if (error) throw new Error(error.message);
+  const more = data?.length === pageSize ? await listQuestionPapers(filters, uploaderId, offset + pageSize) : [];
 
   const search = ((filters.search ?? '').trim()).toLocaleLowerCase();
   return ((data || []) as QuestionPaper[]).filter((paper) => {
@@ -48,7 +52,7 @@ export async function listQuestionPapers(
     return [paper.title, paper.college_name, paper.university, paper.department,
       paper.semester, paper.subject, String(paper.exam_year), paper.exam_type]
       .some((value) => value.toLocaleLowerCase().includes(search));
-  });
+  }).concat(more);
 }
 
 async function requireBookmarkOwner(expectedUserId: string): Promise<void> {

@@ -844,7 +844,7 @@ export const LiveQuizArenaStudentDashboardPage: React.FC = () => {
       </header>
 
       {/* 2. Compact Statistics Cards */}
-      <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+      <div className="grid grid-cols-1 min-[480px]:grid-cols-3 gap-2.5 sm:gap-3">
         <div className="flex items-center gap-2.5 sm:gap-3 rounded-2xl border border-rose-200/80 bg-white p-3 shadow-xs dark:border-rose-950/60 dark:bg-slate-900">
           <div className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400">
             <Radio className="h-4 w-4 sm:h-5 sm:w-5 animate-pulse" />

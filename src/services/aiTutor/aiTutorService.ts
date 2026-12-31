@@ -141,7 +141,17 @@ export interface TutorReviewKey {
   explanation: string;
 }
 
-async function verifyCurrentUser(expectedUserId: string): Promise<void> {
+// The document and conversation lists mount together. Only share an in-flight
+// identity check, never a cached authorization result across sessions.
+const checks = new Map<string, Promise<void>>();
+function verifyCurrentUser(expectedUserId: string) {
+  const pending = checks.get(expectedUserId);
+  if (pending) return pending;
+  const next = checkCurrentUser(expectedUserId).finally(() => checks.delete(expectedUserId));
+  checks.set(expectedUserId, next);
+  return next;
+}
+async function checkCurrentUser(expectedUserId: string): Promise<void> {
   const { data, error } = await supabase.auth.getUser();
   if (error || !data.user) throw new Error('Sign in to use AI Tutor.');
   if (data.user.id !== expectedUserId) throw new Error('This action is only available for your own AI Tutor data.');
