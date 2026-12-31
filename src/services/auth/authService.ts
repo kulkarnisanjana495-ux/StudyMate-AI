@@ -155,8 +155,12 @@ export async function signInWithEmail({ email, password }: SignInParams): Promis
 
 function authCallbackUrl(next?: string): string {
   const callbackUrl = new URL('/auth/callback', window.location.origin);
+  // A navigation hint only. Registration and role checks remain server-side.
   if (next === '/live-quiz-arena/admin') {
+    sessionStorage.setItem('admin_oauth_return', '1');
     callbackUrl.searchParams.set('next', next);
+  } else {
+    sessionStorage.removeItem('admin_oauth_return');
   }
   return callbackUrl.toString();
 }

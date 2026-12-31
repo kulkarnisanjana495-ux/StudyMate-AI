@@ -20,6 +20,7 @@ const PRESET_MARK_OPTIONS: Array<{ value: string | null; label: string; hint: st
   { value: '5', label: '5 Marks', hint: 'Structured key explanation' },
   { value: '7', label: '7 Marks', hint: 'Detailed technical answer' },
   { value: '10', label: '10 Marks', hint: 'Comprehensive in-depth answer' },
+  { value: '15', label: '15 Marks', hint: 'Full examination answer' },
 ];
 
 const DIFFICULTY_OPTIONS: Array<{ value: TutorDifficulty; label: string; hint: string }> = [

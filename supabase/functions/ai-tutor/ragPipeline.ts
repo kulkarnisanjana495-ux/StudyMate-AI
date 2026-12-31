@@ -1,3 +1,4 @@
+import { tutorOutputBudget } from '../_shared/academicDepth.ts';
 import {visualFollowUp} from '../_shared/aiTutorVisuals.ts';
 import {locateEvidenceFigure} from '../_shared/aiTutorFigureEvidence.ts';
 import { buildStructuredDocumentChunks, type StructuredTutorChunk } from '../_shared/aiTutorChunking.ts';
@@ -284,7 +285,7 @@ export async function executeTutorRagGeneration(
     : [];
   const requestedMaxOutputTokens = directMcq.isDirectMcq
     ? Math.min(7000, Math.max(2400, directMcq.count * 260))
-    : 5000;
+    : tutorOutputBudget(input.marks, input.question, input.hasPdf);
 
   const printedMap = input.hasPdf ? detectPrintedPageMap(input.pages) : new Map();
   const printedLabelRecord: Record<number, string> = {};

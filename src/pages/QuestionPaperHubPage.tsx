@@ -40,7 +40,8 @@ const examTypes = ['End Semester', 'Mid Semester', 'Supplementary', 'Internal', 
 export const QuestionPaperHubPage: React.FC = () => {
   const { user, profile } = useAuth();
   const [activeHubView, setActiveHubView] = useState<'explore' | 'saved'>('explore');
-  const [papers, setPapers] = useState<QuestionPaper[]>([]);
+  const request = React.useRef(0);
+  const [limit, setLimit] = useState(24);
   const [availablePapers, setAvailablePapers] = useState<QuestionPaper[]>([]);
   const [myPapers, setMyPapers] = useState<QuestionPaper[]>([]);
   const [bookmarkedPaperIds, setBookmarkedPaperIds] = useState<Set<string>>(() => new Set());
@@ -50,6 +51,18 @@ export const QuestionPaperHubPage: React.FC = () => {
   const [uploaderProfiles, setUploaderProfiles] = useState<Record<string, PublicProfile>>({});
   const [uploaderError, setUploaderError] = useState('');
   const [filters, setFilters] = useState<QuestionPaperFilters>(emptyFilters);
+  const papers = useMemo(() => {
+    const search = filters.search.trim().toLowerCase();
+    return availablePapers.filter(paper =>
+      (!filters.college || paper.college_name === filters.college) &&
+      (!filters.department || paper.department === filters.department) &&
+      (!filters.subject || paper.subject === filters.subject) &&
+      (!filters.semester || paper.semester === filters.semester) &&
+      (!filters.examYear || String(paper.exam_year) === filters.examYear) &&
+      (!filters.examType || paper.exam_type === filters.examType) &&
+      (!search || [paper.title, paper.university, paper.college_name, paper.subject, paper.department, paper.exam_type, paper.semester, paper.exam_year]
+        .some(value => String(value).toLowerCase().includes(search))));
+  }, [availablePapers, filters]);
   const [loading, setLoading] = useState(true);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -69,8 +82,8 @@ export const QuestionPaperHubPage: React.FC = () => {
   const filteredDepartments = useMemo(() => filterDepartments(departmentSearch), [departmentSearch]);
 
   const refresh = useCallback(async () => {
+    const generation = ++request.current;
     if (!user) {
-      setPapers([]);
       setMyPapers([]);
       setAvailablePapers([]);
       setBookmarkedPaperIds(new Set());
@@ -84,16 +97,16 @@ export const QuestionPaperHubPage: React.FC = () => {
     setLoading(true);
     setPageError('');
     try {
-      const [allPapers, uploadedPapers, catalog] = await Promise.all([
-        listQuestionPapers(filters),
-        listQuestionPapers(emptyFilters, user.id),
+      const [catalog, bookmarks] = await Promise.all([
         listQuestionPapers(emptyFilters),
+        Promise.allSettled([listBookmarkedPaperIds(user.id)]).then(([result]) => result),
       ]);
-      setPapers(allPapers);
-      setMyPapers(uploadedPapers);
+      if (generation !== request.current) return;
+      setMyPapers(catalog.filter(paper => paper.uploader_id === user.id));
       setAvailablePapers(catalog);
       try {
-        const savedPaperIds = await listBookmarkedPaperIds(user.id);
+        if (bookmarks.status === 'rejected') throw bookmarks.reason;
+        const savedPaperIds = bookmarks.value;
         setBookmarkedPaperIds(new Set(savedPaperIds));
         setBookmarkError('');
       } catch (err) {
@@ -101,22 +114,26 @@ export const QuestionPaperHubPage: React.FC = () => {
         setBookmarkError(err instanceof Error ? err.message : 'Saved papers could not be loaded.');
       }
       try {
-        const uploaderIds = [...new Set([...catalog, ...uploadedPapers].map((paper) => paper.uploader_id))];
+        const uploaderIds = [...new Set(catalog.map((paper) => paper.uploader_id))];
         const publicProfiles = await fetchPublicProfiles(uploaderIds);
+        if (generation !== request.current) return;
         setUploaderProfiles(Object.fromEntries(publicProfiles.map((student) => [student.id, student])));
         setUploaderError('');
       } catch (err) {
+        if (generation !== request.current) return;
         setUploaderProfiles({});
         setUploaderError(err instanceof Error ? err.message : 'Uploader profiles could not be loaded.');
       }
     } catch (err) {
+      if (generation !== request.current) return;
       setPageError(err instanceof Error ? err.message : 'Question papers could not be loaded.');
     } finally {
-      setLoading(false);
+      if (generation === request.current) setLoading(false);
     }
-  }, [filters, user]);
+  }, [user?.id]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { void refresh(); return () => { request.current++; }; }, [refresh]);
+  useEffect(() => { setLimit(24); }, [filters, activeHubView]);
 
   const recommended = useMemo(() => {
     const currentProfile = profile?.id === user?.id ? profile : null;
@@ -143,7 +160,7 @@ export const QuestionPaperHubPage: React.FC = () => {
     const all: Record<string, string[]> = {};
     for (const field of paperFields) {
       const key = field.key === 'examYear' ? 'exam_year' : field.key === 'examType' ? 'exam_type' : field.key === 'college' ? 'college_name' : field.key;
-      all[String(field.key)] = [...new Set(availablePapers.map((paper) => String((paper as unknown as Record<string, unknown>)[String(field.key)] ?? '')).filter(Boolean))].sort();
+      all[String(field.key)] = [...new Set(availablePapers.map((paper) => String((paper as unknown as Record<string, unknown>)[String(key)] ?? '')).filter(Boolean))].sort();
     }
     return all;
   }, [availablePapers]);
@@ -328,7 +345,8 @@ export const QuestionPaperHubPage: React.FC = () => {
       </div>
       {items.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-500">No question papers match the selected filters yet.</div>
-      ) : <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">{items.map(renderPaperCard)}</div>}
+      ) : <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">{items.slice(0, limit).map(renderPaperCard)}</div>}
+      {items.length > limit && <Button variant="outline" onClick={() => setLimit(n => n + 24)}>Show more papers</Button>}
     </section>
   );
 
@@ -369,7 +387,8 @@ export const QuestionPaperHubPage: React.FC = () => {
             </label>
           ))}
         </div>
-        <div className="mt-3 flex justify-end">
+        <div className="mt-3 flex flex-wrap justify-end gap-2">
+          <input type="search" aria-label="Search question papers" placeholder="Search question papers" value={filters.search} onChange={e=>setFilters({...filters,search:e.target.value})} className="min-w-0 flex-1 rounded-xl border p-2 dark:bg-slate-800"/>
           <Button type="button" size="sm" variant="ghost" onClick={() => setFilters(emptyFilters)}>Reset filters</Button>
         </div>
       </section>

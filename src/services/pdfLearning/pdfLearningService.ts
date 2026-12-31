@@ -80,8 +80,9 @@ export function safePdfFilename(filename: string): string {
 }
 
 export async function validatePdf(file: File): Promise<void> {
-  if (file.size <= 0 || file.size > MAX_PDF_BYTES) {
-    throw new Error(`${file.name}: PDF files must be smaller than 25 MB.`);
+  if (!file.size) throw new Error('This PDF is empty. Choose a non-empty PDF.');
+  if (file.size > MAX_PDF_BYTES) {
+    throw new Error(`${file.name}: PDF files must be at most 25 MB.`);
   }
   if (!file.name.toLowerCase().endsWith('.pdf')) {
     throw new Error(`${file.name}: choose a file with a .pdf extension.`);
@@ -92,37 +93,33 @@ export async function validatePdf(file: File): Promise<void> {
   }
 }
 
-function uploadWithProgress(path: string, file: File, onProgress: (percent: number) => void): Promise<void> {
-  return new Promise(async (resolve, reject) => {
-    try {
-      const { data, error } = await supabase.auth.getSession();
-      if (error || !data.session?.access_token) throw new Error('Your session has expired. Sign in again to upload.');
-      const request = new XMLHttpRequest();
-      request.open('POST', `${SUPABASE_URL}/storage/v1/object/${PDF_BUCKET}/${path.split('/').map(encodeURIComponent).join('/')}`);
-      request.setRequestHeader('apikey', SUPABASE_ANON_KEY);
-      request.setRequestHeader('Authorization', `Bearer ${data.session.access_token}`);
-      request.setRequestHeader('Content-Type', 'application/pdf');
-      request.setRequestHeader('x-upsert', 'false');
-      request.upload.onprogress = (event) => {
-        if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
-      };
-      request.onerror = () => reject(new Error('Network error while uploading the PDF. Check your connection and retry.'));
-      request.onabort = () => reject(new Error('PDF upload was interrupted.'));
-      request.onload = () => {
-        if (request.status >= 200 && request.status < 300) resolve();
-        else {
-          let message = 'Storage upload failed. Please retry.';
-          try {
-            const body = JSON.parse(request.responseText) as { message?: string; error?: string; error_description?: string };
-            message = body.message || body.error_description || body.error || message;
-          } catch { /* Use the generic message for unexpected responses. */ }
-          reject(new Error(message));
-        }
-      };
-      request.send(file);
-    } catch (error) {
-      reject(error);
-    }
+async function uploadWithProgress(path: string, file: File, onProgress: (percent: number) => void): Promise<void> {
+  const { data, error } = await supabase.auth.getSession();
+  if (error || !data.session?.access_token) throw new Error('Your session has expired. Sign in again to upload.');
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', `${SUPABASE_URL}/storage/v1/object/${PDF_BUCKET}/${path.split('/').map(encodeURIComponent).join('/')}`);
+    request.setRequestHeader('apikey', SUPABASE_ANON_KEY);
+    request.setRequestHeader('Authorization', `Bearer ${data.session.access_token}`);
+    request.setRequestHeader('Content-Type', 'application/pdf');
+    request.setRequestHeader('x-upsert', 'false');
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
+    };
+    request.onerror = () => reject(new Error('Network error while uploading the PDF. Check your connection and retry.'));
+    request.onabort = () => reject(new Error('PDF upload was interrupted.'));
+    request.onload = () => {
+      if (request.status >= 200 && request.status < 300) resolve();
+      else {
+        reject(new Error(request.status === 401 ? 'Your session expired. Sign in to upload.'
+          : request.status === 403 ? 'Storage access denied. Check your account and subject.'
+          : request.status === 413 ? 'This PDF exceeds the Storage upload limit.'
+          : 'Storage upload failed. Please retry.'));
+      }
+    };
+    request.timeout = 5 * 60_000;
+    request.ontimeout = () => reject(new Error('The Storage upload timed out. Check your connection and retry.'));
+    request.send(file);
   });
 }
 
@@ -153,7 +150,7 @@ export async function uploadPdf(
     })
     .select('*')
     .single();
-  if (insertError) throw new Error(`Could not prepare document upload: ${insertError.message}`);
+  if (insertError) throw new Error('Could not prepare the PDF upload. Check your session and retry.');
 
   try {
     await uploadWithProgress(storagePath, file, onProgress);
@@ -164,7 +161,7 @@ export async function uploadPdf(
       .eq('user_id', userId)
       .select('*')
       .single();
-    if (updateError) throw new Error(`The PDF uploaded, but its status could not be saved: ${updateError.message}`);
+    if (updateError) throw new Error('The upload status could not be saved. Retry the upload.');
     return updated as PdfDocument;
   } catch (uploadError) {
     const reason = uploadError instanceof Error ? uploadError.message : 'Upload failed.';

@@ -93,7 +93,7 @@ export const SignupPage: React.FC = () => {
   return (
     <div className="max-w-md mx-auto py-8 sm:py-12">
       <div className="mb-4 flex items-center justify-start">
-        <BackButton fallback="/" label="Back" />
+        <BackButton fallback="/" ariaLabel="Back to home" label="Back" onClick={() => navigate('/', { replace: true })} />
       </div>
 
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm">

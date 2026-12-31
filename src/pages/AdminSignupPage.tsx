@@ -25,7 +25,10 @@ export const AdminSignupPage: React.FC = () => {
   const [department, setDepartment] = useState('');
   const [isCustomDepartment, setIsCustomDepartment] = useState(false);
   const [email, setEmail] = useState('');
-  const [provider, setProvider] = useState('email');
+  const [provider, setProvider] = useState(() => {
+    const requested = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search).get('provider');
+    return requested === 'google' || requested === 'github' ? requested : 'email';
+  });
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
@@ -51,7 +54,9 @@ export const AdminSignupPage: React.FC = () => {
 
   useEffect(() => {
     if (user && !signupInProgressRef.current) {
-      if (user.app_metadata?.account_role === 'admin') {
+      if ((sessionStorage.getItem('admin_oauth_intent') && user.email && sessionStorage.getItem('pending_admin_email')?.trim().toLowerCase() === user.email.toLowerCase())) {
+        navigate('/auth/callback?admin=true', { replace: true });
+      } else if (user.app_metadata?.account_role === 'admin') {
         navigate('/live-quiz-arena/admin', { replace: true });
       } else {
         navigate('/dashboard', { replace: true });
@@ -250,7 +255,7 @@ export const AdminSignupPage: React.FC = () => {
   return (
     <div className="max-w-md mx-auto py-8 sm:py-12">
       <div className="mb-4 flex items-center justify-start">
-        <BackButton fallback="/" label="Back" />
+        <BackButton fallback="/" ariaLabel="Back to home" label="Back" onClick={() => navigate('/', { replace: true })} />
       </div>
 
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm">
@@ -507,7 +512,7 @@ export const AdminSignupPage: React.FC = () => {
             isLoading={loading}
             leftIcon={<UserPlus className="w-4 h-4" />}
           >
-            {loading ? 'Creating admin account...' : 'Create Admin Account'}
+            {loading ? 'Creating admin account...' : provider === 'google' ? 'Continue with Google' : provider === 'github' ? 'Continue with GitHub' : 'Create Admin Account'}
           </Button>
         </form>
 

@@ -21,6 +21,7 @@ import {
 import {
   completeAdminAccountRegistration,
   getAdminAccountSecretOptions,
+  getAdminAccountStatus,
   verifyAdminAccountSecret,
 } from '../services/auth/adminAuthService';
 import { normalizeAdminId } from '../../supabase/functions/_shared/liveQuizArenaContract';
@@ -80,7 +81,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
     if (!isEmailUnconfirmed) {
       if (isAdminLogin) {
         // Finalize a pending signup through the server before checking the newly issued role.
-        if (user.app_metadata?.account_role !== 'admin' && user.user_metadata?.admin_registration_token) {
+        if (user.app_metadata?.account_role !== 'admin' && (user.user_metadata?.admin_registration_token || (sessionStorage.getItem('admin_oauth_intent') && user.email && sessionStorage.getItem('pending_admin_email')?.trim().toLowerCase() === user.email.toLowerCase()))) {
           navigate('/auth/callback?admin=true', { replace: true });
           return;
         }
@@ -115,6 +116,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
   }, [restoring, user, profile, navigate, location, isAdminLogin, signOut]);
 
   const authenticatedAdmin = isAdminLogin && user?.app_metadata?.account_role === 'admin' && !!user.email_confirmed_at;
+  // Resume interrupted first-time setup only after the account RPC confirms it.
+  React.useEffect(() => {
+    if (!authenticatedAdmin || restoring) return;
+    let active = true;
+    void getAdminAccountStatus().then(status => {
+      if (active && status.configured === false) navigate('/admin/secret-key-setup', { replace: true });
+    }).catch(() => { /* Keep manual verification available on transient errors. */ });
+    return () => { active = false; };
+  }, [authenticatedAdmin, restoring, user?.id, navigate]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -307,7 +318,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
   return (
     <div className="max-w-md mx-auto py-8 sm:py-12">
       <div className="mb-4 flex items-center justify-start">
-        <BackButton fallback="/" label="Back" />
+        <BackButton fallback="/" ariaLabel="Back to home" label="Back" onClick={() => navigate('/', { replace: true })} />
       </div>
 
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm">

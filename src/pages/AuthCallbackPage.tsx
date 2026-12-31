@@ -43,7 +43,7 @@ export const AuthCallbackPage: React.FC = () => {
 
   useEffect(() => {
 
-    const adminRedirect = new URLSearchParams(location.search).get('next') === '/live-quiz-arena/admin' || new URLSearchParams(location.search).get('admin') === 'true';
+    const adminRedirect = (sessionStorage.getItem('admin_oauth_return') === '1' && !new URLSearchParams(location.search).has('token_hash')) || new URLSearchParams(location.search).get('next') === '/live-quiz-arena/admin' || new URLSearchParams(location.search).get('admin') === 'true';
 
     let isCancelled = false;
 
@@ -54,8 +54,9 @@ export const AuthCallbackPage: React.FC = () => {
 
       // Clean OAuth code and parameters from URL
       try {
-        const cleanUrl = window.location.pathname;
-        window.history.replaceState({}, document.title, cleanUrl);
+        const cleanUrl = window.location.pathname + (adminRedirect ? '?admin=true' : '');
+        window.history.replaceState(window.history.state, document.title, cleanUrl);
+        sessionStorage.removeItem('admin_oauth_return');
       } catch {
         // ignore history error
       }
@@ -88,7 +89,8 @@ export const AuthCallbackPage: React.FC = () => {
       if (adminRedirect && authenticatedUser.email) {
         let registration: Awaited<ReturnType<typeof completeAdminAccountRegistration>>;
         try {
-          const intent = authenticatedUser.user_metadata?.admin_registration_token ? null : sessionStorage.getItem('admin_oauth_intent');
+          const intent = sessionStorage.getItem('pending_admin_email')?.trim().toLowerCase() === authenticatedUser.email.toLowerCase()
+            ? sessionStorage.getItem('admin_oauth_intent') : null;
           registration = await completeAdminAccountRegistration(intent || undefined);
           sessionStorage.removeItem('admin_oauth_intent');
         } catch (registrationError) {
@@ -171,7 +173,7 @@ export const AuthCallbackPage: React.FC = () => {
         if (rawError) {
           console.error('OAuth / verification error in URL:', rawError);
           const lower = rawError.toLowerCase();
-          let friendly = 'GitHub sign-in could not be completed. Please try again.';
+          let friendly = 'Sign-in could not be completed. Please try again.';
           if (lower.includes('access_denied')) {
             friendly = 'Authorization was denied. Please try again.';
           } else if (lower.includes('otp_expired') || lower.includes('expired')) {
@@ -352,7 +354,7 @@ export const AuthCallbackPage: React.FC = () => {
   return (
     <div className="max-w-md mx-auto py-8 sm:py-12">
       <div className="mb-4 flex items-center justify-start">
-        <BackButton fallback="/login" label="Back to Login" />
+        <BackButton fallback="/login" label="Back to Login" onClick={() => navigate(new URLSearchParams(location.search).has('admin') || new URLSearchParams(location.search).has('next') ? '/admin/login' : '/login', {replace:true})} />
       </div>
 
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm text-center">

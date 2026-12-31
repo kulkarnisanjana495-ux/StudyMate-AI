@@ -15,7 +15,7 @@ import {
 } from '../services/pdfLearning/pdfLearningService';
 import { processPdfDocument } from '../services/pdfLearning/questionService';
 
-type UploadState = { name: string; progress: number; status: 'uploading' | 'error'; message?: string };
+type UploadState = { name: string; progress: number; status: 'uploading' | 'preparing' | 'done' | 'error'; message?: string };
 
 const formatSize = (bytes: number) => bytes < 1024 * 1024
   ? `${Math.max(1, Math.round(bytes / 1024))} KB`
@@ -44,7 +44,8 @@ export const PdfLearningPage: React.FC = () => {
   const [deleting, setDeleting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [processing, setProcessing] = useState(false);
-  const uploading = uploadStates.some((item) => item.status === 'uploading');
+  const uploadLock = useRef(false);
+  const uploading = uploadStates.some((item) => item.status !== 'error');
 
   const refresh = useCallback(async (isRefresh = false) => {
     if (!user?.id) return;
@@ -107,21 +108,26 @@ export const PdfLearningPage: React.FC = () => {
     const files = Array.from(fileList);
     if (!files.length) return;
     if (!selectedSubject) { setPageError('Choose or create a subject before uploading PDFs.'); return; }
-    if (uploading) return;
+    if (uploadLock.current || processing) return;
+    uploadLock.current = true;
     setPageError('');
     setUploadStates(files.map((file) => ({ name: file.name, progress: 0, status: 'uploading' })));
-    for (const file of files) {
+    for (const [index, file] of files.entries()) {
       try {
         const document = await uploadPdf(file, selectedSubject, (progress) => {
-          setUploadStates((current) => current.map((item) => item.name === file.name ? { ...item, progress } : item));
+          setUploadStates((current) => current.map((item, i) => i === index ? { ...item, progress } : item));
         });
         setDocuments((current) => [document, ...current.filter((item) => item.id !== document.id)]);
-        setUploadStates((current) => current.map((item) => item.name === file.name ? { ...item, progress: 100 } : item));
+        setSelectedDocumentId(document.id);
+        setUploadStates(current => current.map((item,i) => i === index ? { ...item, status:'preparing', progress:100 } : item));
+        await processPdfDocument(document.id);
+        setUploadStates(current => current.map((item,i) => i === index ? { ...item, status:'done' } : item));
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Upload failed. Please retry.';
-        setUploadStates((current) => current.map((item) => item.name === file.name ? { ...item, status: 'error', message } : item));
+        setUploadStates((current) => current.map((item, i) => i === index ? { ...item, status: 'error', message } : item));
       }
     }
+    uploadLock.current = false;
     setUploadStates((current) => current.filter((item) => item.status === 'error'));
     if (inputRef.current) inputRef.current.value = '';
     await refresh(true);
@@ -146,6 +152,15 @@ export const PdfLearningPage: React.FC = () => {
   };
 
   const selectedDocument = documents.find((document) => document.id === selectedDocumentId) || null;
+  const [, checkClaim] = useState(0);
+  useEffect(() => {
+    if (selectedDocument?.processing_status !== 'processing' || !selectedDocument.processing_started_at) return;
+    const remaining = Date.parse(selectedDocument.processing_started_at) + 15 * 60_000 - Date.now();
+    if (remaining > 0) {
+      const timer = window.setTimeout(() => checkClaim(n => n + 1), remaining + 100);
+      return () => window.clearTimeout(timer);
+    }
+  }, [selectedDocument]);
   const processingIsStale = selectedDocument?.processing_status === 'processing'
     && Boolean(selectedDocument.processing_started_at)
     && Date.now() - new Date(selectedDocument.processing_started_at as string).getTime() > 15 * 60 * 1000;
@@ -159,6 +174,7 @@ export const PdfLearningPage: React.FC = () => {
       await processPdfDocument(selectedDocument.id, selectedDocument.processing_status==='ready');
       const refreshed = await listPdfDocuments(selectedSubject);
       setDocuments(refreshed);
+      setUploadStates(current => current.filter(item => item.name !== selectedDocument.filename));
     } catch (error) {
       setPageError(error instanceof Error ? error.message : 'Could not process this PDF. Retry in a moment.');
       try { setDocuments(await listPdfDocuments(selectedSubject)); } catch { /* Keep the original status visible. */ }
@@ -188,7 +204,7 @@ export const PdfLearningPage: React.FC = () => {
           <label className="flex-1 space-y-2">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Organize by subject</span>
             <span className="relative block">
-              <select value={selectedSubject} onChange={(event) => setSelectedSubject(event.target.value)} className="w-full appearance-none rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-4 py-3 pr-10 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
+              <select disabled={uploading || processing} value={selectedSubject} onChange={(event) => setSelectedSubject(event.target.value)} className="w-full appearance-none rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-4 py-3 pr-10 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
                 <option value="">Select a subject</option>
                 {subjects.map((subject) => <option key={subject.id} value={subject.id}>{subject.name}</option>)}
               </select>
@@ -209,13 +225,13 @@ export const PdfLearningPage: React.FC = () => {
           <div className="mx-auto mb-3 w-12 h-12 rounded-2xl bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shadow-xs"><UploadCloud className="w-6 h-6" /></div>
           <h2 className="font-bold text-slate-900 dark:text-white">Drop PDFs here to upload</h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Multiple PDFs supported · Up to 25 MB each</p>
-          <Button className="mt-4" onClick={openPicker} disabled={uploading} leftIcon={<FileText className="w-4 h-4" />}>Choose PDF files</Button>
+          <Button className="mt-4" onClick={openPicker} disabled={uploading || processing} leftIcon={<FileText className="w-4 h-4" />}>Choose PDF files</Button>
           {!selectedSubject && <p className="mt-3 text-xs text-amber-700 dark:text-amber-300">Select or create a subject first.</p>}
         </div>
 
         {uploadStates.length > 0 && <div className="space-y-2" aria-live="polite">{uploadStates.map((item, index) => (
           <div key={`${item.name}-${index}`} className={`rounded-xl border p-3 ${item.status === 'error' ? 'border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30' : 'border-indigo-100 dark:border-indigo-900 bg-indigo-50/60 dark:bg-indigo-950/20'}`}>
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200"><FileText className="w-4 h-4 shrink-0" /><span className="flex-1 truncate">{item.name}</span>{item.status === 'error' ? <X className="w-4 h-4 text-rose-500" /> : <span>{item.progress}%</span>}</div>
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200"><FileText className="w-4 h-4 shrink-0" /><span className="flex-1 truncate">{item.name}</span>{item.status === 'error' ? <X className="w-4 h-4 text-rose-500" /> : <span className="shrink-0">{item.status === 'done' ? 'Ready' : item.status === 'preparing' ? 'Extracting and indexing?' : item.progress+'%'}</span>}</div>
             {item.status === 'error' ? <p className="mt-1 pl-6 text-xs text-rose-700 dark:text-rose-300">{item.message}</p> : <div className="mt-2 ml-6 h-1.5 rounded-full bg-indigo-100 dark:bg-slate-800 overflow-hidden"><div className="h-full bg-indigo-600 transition-all" style={{ width: `${item.progress}%` }} /></div>}
           </div>
         ))}</div>}
@@ -235,7 +251,7 @@ export const PdfLearningPage: React.FC = () => {
       <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-end gap-3">
           <label className="flex-1 space-y-1.5"><span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Select a PDF</span><select value={selectedDocumentId} onChange={(event) => setSelectedDocumentId(event.target.value)} disabled={!documents.length} className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-white disabled:opacity-60"><option value="">Choose a document</option>{documents.map((document) => <option key={document.id} value={document.id}>{document.filename} · {document.processing_status}</option>)}</select></label>
-          {canProcess && <Button onClick={() => void handleProcessDocument()} isLoading={processing} disabled={processing}>{selectedDocument?.processing_status === 'failed' || processingIsStale ? 'Retry text extraction' : selectedDocument?.processing_status==='ready' ? 'Refresh PDF index' : 'Prepare for questions'}</Button>}
+          {canProcess && <Button onClick={() => void handleProcessDocument()} isLoading={processing} disabled={processing || uploading}>{selectedDocument?.processing_status === 'failed' || processingIsStale ? 'Retry text extraction' : selectedDocument?.processing_status==='ready' ? 'Refresh PDF index' : 'Prepare for questions'}</Button>}
         </div>
         {selectedDocument?.error_message && <div role="status" className={`rounded-xl p-3 text-xs ${selectedDocument.processing_status === 'ready' ? 'border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200' : 'border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-200'}`}>{selectedDocument.error_message}</div>}
       </section>

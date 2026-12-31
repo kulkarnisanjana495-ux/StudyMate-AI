@@ -281,6 +281,16 @@ async function completeRegistration(request: Request, admin: AdminClient, signup
     hasValidSignupIntent,
   })) throw new RequestError(403, 'This account has no valid server-issued Admin Signup intent.');
   if (!account) {
+    // Supabase Auth supplies these identities. Client profile metadata and
+    // callback parameters cannot establish ownership of the provider email.
+    const provider = user.app_metadata?.provider;
+    if (provider === 'google' || provider === 'github') {
+      const verified = user.identities?.some(identity =>
+        identity.provider === provider &&
+        identity.identity_data?.email_verified === true &&
+        String(identity.identity_data?.email || '').trim().toLowerCase() === user.email?.trim().toLowerCase());
+      if (!verified) throw new RequestError(403, 'The provider did not confirm the administrator email.');
+    }
     const tokenHash = await hashRegistrationToken(token);
     const { data, error } = await admin.rpc('complete_admin_account_registration', {
       p_user_id: user.id, p_email: user.email || '', p_token_hash: tokenHash,
