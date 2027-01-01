@@ -6523,6 +6523,14 @@ Deno.serve(async (request) => {
     if (isStudentAction && accountRole !== 'student') {
       throw new RequestError(403, 'A registered student account is required for this operation.');
     }
+    if (Deno.env.get('QUIZ_ATTEMPT_MAINTENANCE') === 'true' &&
+        (action === LIVE_QUIZ_ARENA_ACTIONS.beginAttempt ||
+         action === LIVE_QUIZ_ARENA_ACTIONS.studentReopenAttempt)) {
+      return response(request, {
+        code: 'quiz_maintenance',
+        error: 'New mock test and live quiz attempts are paused for maintenance. Please try again later.',
+      }, 503);
+    }
     const guard = async (id:unknown) => {
       if (!await bindAttemptSession(admin,token,auth.user.id,'arena',id)) throw new RequestError(409,attemptSessionError);
     };

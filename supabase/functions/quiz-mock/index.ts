@@ -361,6 +361,14 @@ Deno.serve(async (request) => {
     }
     const action = validatedAction.action;
     console.info(JSON.stringify({ event: 'quiz_mock_dispatch', request_id: requestId, action }));
+    if (Deno.env.get('QUIZ_ATTEMPT_MAINTENANCE') === 'true' &&
+        (action === QUIZ_MOCK_ACTIONS.startMock ||
+         (action === QUIZ_MOCK_ACTIONS.generate && body.session_type === 'mock'))) {
+      return quizMockJsonResponse(request, {
+        code: 'quiz_maintenance',
+        error: 'New mock test and live quiz attempts are paused for maintenance. Please try again later.',
+      }, 503);
+    }
     if (action === QUIZ_MOCK_ACTIONS.history) {
       const { data, error } = await userClient.from('quiz_mock_sessions').select('*, quiz_mock_results(*)')
         .eq('user_id', auth.user.id).order('created_at', { ascending: false }).limit(100);
