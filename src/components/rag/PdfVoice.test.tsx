@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import {act, useState} from 'react';
+import {TutorPromptComposer} from '../aiTutor/TutorPromptComposer';
+import {act, StrictMode, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {afterEach, expect, it, vi} from 'vitest';
 import {PdfListen, PdfMic, spokenPdfAnswer, usePdfVoice} from './PdfVoice';
@@ -104,4 +105,53 @@ it.each(['SpeechRecognition','webkitSpeechRecognition'])('isolates %s callbacks 
   act(()=>{previous(event('old'));current.onresult(event('new'))});
   click('Stop recording');
   expect(view.querySelector('textarea')?.value).toBe('Draft new');
+});
+
+function TutorInput(){
+  const [value,onChange]=useState('Draft');
+  return <TutorPromptComposer value={value} onChange={onChange} onSubmit={send} placeholder="Question"/>;
+}
+function typeIn(field:HTMLTextAreaElement,value:string){
+  act(()=>{
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(field,value);
+    field.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+}
+it.each(['pdf','tutor'])('handles mobile cumulative dictation, typing and interrupted %s sessions',kind=>{
+  let current:any;
+  const start=vi.fn();
+  vi.stubGlobal('webkitSpeechRecognition',class{
+    start(){current=this;start();this.onstart?.()}
+    onstart?:()=>void;
+    stop(){}
+    abort(){}
+  });
+  root=createRoot(view);
+  act(()=>root.render(<StrictMode>{kind==='pdf'?<Composer/>:<TutorInput/>}</StrictMode>));
+  const field=view.querySelector('textarea')!;
+  const mic=()=>act(()=>view.querySelector<HTMLButtonElement>(kind==='pdf'?'button':'button[aria-pressed]')!.click());
+  typeIn(field,'Typed');
+  mic();
+  expect(start).toHaveBeenCalledTimes(1);
+  const rows:any[]=[];
+  const words='Could you please explain what is the meaning of'.split(' ');
+  for(const n of [2,3,3,4,4,5,6,7,8,9]){
+    rows.push({0:{transcript:words.slice(0,n).join(' ')},isFinal:true});
+    act(()=>current.onresult({resultIndex:rows.length-1,results:rows}));
+  }
+  expect(field.value).toBe('Typed '+words.join(' '));
+  typeIn(field,field.value+' today');
+  act(()=>{current.onstart();current.onresult({resultIndex:0,results:[{0:{transcript:words.join(' ')+' queues'},isFinal:true}]})});
+  expect(field.value).toBe('Typed '+words.join(' ')+' queues today');
+  const stale=current.onresult;
+  mic();mic();
+  act(()=>{stale({results:rows});current.onerror({error:'network'})});
+  expect(field.value).toBe('Typed '+words.join(' ')+' queues today');
+  expect(view.textContent).toContain('network');
+  typeIn(field,'Another question');
+  mic();
+  const late=current.onresult;
+  act(()=>window.dispatchEvent(new Event('pagehide')));
+  act(()=>late({results:rows}));
+  expect(field.value).toBe('Another question');
 });

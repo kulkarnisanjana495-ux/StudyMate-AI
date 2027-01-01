@@ -1,6 +1,6 @@
 # StudyMate AI v1.4.0 release rehearsal
 
-Base commit 4892908 on origin/main. Run from the repository root in PowerShell. The new tests follow the existing local PGlite and Playwright fixture layout. They use synthetic identities and data. Chrome must be installed.
+Frontend follow-up on feature/v1.4.0-collaboration-papers at 1035db3. The previous frontend baseline for compatibility tests is 4892908. Run from the repository root in PowerShell. The new tests follow the existing local PGlite and Playwright fixture layout. They use synthetic identities and data. Chrome must be installed.
 
 ## Local checks
 
@@ -14,6 +14,9 @@ node --test tests/v14Integration.mjs
 npm.cmd run build
 node --test tests/v14Browser.mjs
 node --import tsx tests/pdfCollaborationBrowser.mjs
+node tests/aptitudeLatency.mjs --baseline
+node tests/aptitudeLatency.mjs
+deno check --no-lock --config supabase/functions/aptitude-generate/deno.json --node-modules-dir=none supabase/functions/aptitude-generate/index.ts
 deno check --no-lock --no-config --node-modules-dir=none supabase/functions/pdf-rag-v2/index.ts
 ```
 
@@ -42,51 +45,44 @@ node --import tsx tests/pdfCollaborationBrowser.mjs --legacy
 
 Stop at any failure. The lint script runs TypeScript. The database tests use separate temporary databases, overlapping reservations and simulated Storage policies. They do not test simultaneous independent database connections. Browser tests use fixture services. The PDF browser regression runs the built app with a simulated AI provider.
 
-## Only after release approval
+## Local authenticated test
 
-Confirm a recoverable database backup and Storage recovery path. Recheck the linked project and the v1.3.0 RPC definitions. Stop if the four PDF functions or the admin authorization helper have drifted. Use a quiet window and let pending generation requests finish. The SQL requests both collaboration locks with NOWAIT. It aborts immediately if a table is busy or a linked, uncommitted job is less than three minutes old. Wait for completion or age-out and retry only after confirming rollback. Never delete jobs to clear this check. Keep paper_private outside exposed schemas and do not grant client roles schema USAGE.
-
-Run once after approval. The transaction covers only the two named migrations. If the result is unclear, check the catalog before attempting anything else.
+The optional test uses the existing local GoTrue service on port 54321 and an in-memory PDF database. It signs up two randomly named test accounts and signs each out. It leaves the local accounts in place. The test credentials exist only during the run. Use only the local test stack with mail auto-confirm enabled. Keep the local CLI output private.
 
 ```powershell
-$ErrorActionPreference = 'Stop'
-$ref = 'zsbtxwiumftuknheynrh'
-if ((Get-Content supabase/.temp/project-ref -Raw).Trim() -ne $ref) { throw 'Unexpected project' }
-$check = supabase.cmd db query --linked --output json "select count(*) as pending from public.pdf_collaboration_jobs where link_id is not null and committed_at is null and created_at>clock_timestamp()-interval '3 minutes'"
-if ($LASTEXITCODE) { throw 'Pending job check failed' }
-$pending = ($check | ConvertFrom-Json).rows[0].pending
-if ($null -eq $pending -or [int]$pending -ne 0) { throw 'Wait for pending PDF jobs' }
-# The transaction checks again under lock.
-$files = @(
-  'supabase/migrations/20270102100000_shared_pdf_appends.sql',
-  'supabase/migrations/20270102101000_paper_hub_access.sql'
-)
-$body = ($files | ForEach-Object { Get-Content -LiteralPath $_ -Encoding UTF8 -Raw }) -join "`n"
-$out = Join-Path (Get-Location) 'node_modules/.cache/studymate-v14.sql'
-[IO.File]::WriteAllText($out, "begin;`nset local lock_timeout='5s';`n$body`ncommit;", [Text.UTF8Encoding]::new($false))
-supabase.cmd db query --linked --file $out
-if ($LASTEXITCODE) { throw 'Check transaction outcome before continuing' }
-supabase.cmd db query --linked "select to_regprocedure('public.begin_pdf_followup(text,integer,text,uuid)') as followup_rpc,to_regprocedure('public.begin_pdf_edit(text,integer,integer,text,integer,uuid)') as edit_rpc,has_schema_privilege('authenticated','paper_private','usage') as direct_labels,to_regprocedure('public.paper_access()') as access_rpc,to_regprocedure('public.paper_uploaders(uuid[])') as uploaders_rpc,exists(select from pg_trigger where tgrelid='public.pdf_answer_shares'::regclass and tgname='pdf_append_boundary') as guarded"
-if ($LASTEXITCODE) { throw 'Verify schema before frontend rollout' }
+$dir='node_modules/.cache/v14-auth'
+New-Item -ItemType Directory -Force "$dir/supabase" | Out-Null
+Set-Content "$dir/supabase/config.toml" 'project_id = "StudyMate-AI-question-papers-git"' -Encoding ascii
+$config=supabase.cmd status --workdir $dir --output json 2>$null | ConvertFrom-Json
+if (!$config.ANON_KEY -or $config.API_URL -ne 'http://127.0.0.1:54321') { throw 'Local Auth unavailable' }
+try {
+  $env:STUDYMATE_LOCAL_AUTH=$config.ANON_KEY
+  node --test tests/v14Browser.mjs
+  if ($LASTEXITCODE) { throw 'Local browser tests failed' }
+} finally {
+  Remove-Item Env:STUDYMATE_LOCAL_AUTH -ErrorAction SilentlyContinue
+  $config=$null
+}
 ```
 
-Verify all four RPCs resolve, guarded is true and direct_labels is false. Save the release SQL and execution record for migration-history reconciliation. Direct SQL does not register CLI migration versions. Do not run a blanket push or repair history as part of this release.
+## Frontend rollout after approval
 
-## Edge deployment after database verification and explicit approval
+Both v1.4 migrations and the pdf-rag-v2 release are already deployed according to the release owner. Do not repeat them. No further SQL, Edge deployments, changes to secrets, or migration-history operations are part of this patch.
 
-Keep JWT verification enabled. Deploy only pdf-rag-v2 before releasing the new browser and Vercel API. Confirm the linked project again.
+1. Review the focused diff and run the local checks. Keep local diagnostic files out of the PR.
+2. After approval update the existing PR. In the Vercel preview confirm that the expected frontend is loaded and verify the owner discussion from history. Use approved test data only. Do not use production writes without permission.
+3. Verify the existing pdf-rag-v2 version 12 marker pdf-rag-v2.20270102.1 and existing postflight results. Stop on drift.
+4. Complete the device checklist. After separate approval merge the reviewed PR into main and monitor the existing Vercel pipeline. Verify the served commit and reload in a fresh browser context.
+5. Check authentication, PDF history and sharing, deterministic formulas, question navigation, saving, and submission. Roll back by promoting the previous Vercel deployment if necessary. Keep the database and Edge versions unchanged.
 
-```powershell
-$ref='zsbtxwiumftuknheynrh'
-if ((Get-Content supabase/.temp/project-ref -Raw).Trim() -ne $ref) { throw 'Unexpected project' }
-supabase.cmd functions deploy pdf-rag-v2 --project-ref $ref --use-api
-if ($LASTEXITCODE) { throw 'Stop before Vercel release' }
-supabase.cmd functions list --project-ref $ref
-```
+## Physical-device checklist
 
-Verify an approved existing client can post one test follow-up. Confirm the new build marker pdf-rag-v2.20270102.1 in the function log. If verification fails, keep the previous frontend active. No new secret, bucket or Realtime publication is required. The owner reads link metadata under RLS and the existing link RPC refreshes messages every ten seconds while visible and on focus. This avoids publishing bearer links or private rows.
+Run with Android Chrome, Samsung Internet, iPhone Safari and iPadOS Safari on HTTPS. Record device model, OS and browser version and whether the standard or prefixed speech API was available. Use non-sensitive test speech only.
 
-With separate Git and deployment approval, merge the reviewed feature PR into main and use the existing Vercel production pipeline. Confirm the correct project and release commit in Vercel before promotion. Do not deploy the working directory with unrelated local files.
+- In AI Tutor, PDF private questions, PDF follow-ups and editable shared discussions, type a prefix, dictate the reported sentence slowly and pause several times. Expect a single sentence. Try intentional repetitions and the device language.
+- Type after the dictated text while recording. Edit inside dictated text to take manual control. Cancel, rapidly stop and restart, submit successive questions, navigate away and return. Verify no delayed edits.
+- Deny and restore permission, interrupt with a phone call or offline transition, switch tabs and rotate the screen. Confirm typing remains usable and only one microphone can be active. For unsupported browsers verify the fallback.
+- With two accounts, check a recipient post via the owner's original history, reload, background and return, then post a private follow-up and confirm it stays private.
 
 ## Retry contract
 

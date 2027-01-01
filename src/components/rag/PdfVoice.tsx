@@ -47,11 +47,6 @@ export function PdfMic({voice, value, onChange, disabled, maxLength = 2000}: {
     if (!mic.isListening) setProcessing(false);
     return () => setRecording(false);
   }, [mic.isListening, setRecording]);
-  useEffect(() => {
-    if (!mic.isListening) return;
-    window.addEventListener('pagehide', mic.cancelRecording);
-    return () => window.removeEventListener('pagehide', mic.cancelRecording);
-  }, [mic.isListening, mic.cancelRecording]);
 
   if (!mic.isSupported) return <p className="text-xs">Voice input unavailable in this browser. Type your question instead.</p>;
   return <div className="flex flex-wrap items-center gap-2">

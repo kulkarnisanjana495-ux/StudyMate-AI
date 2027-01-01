@@ -79,14 +79,14 @@ function ShareDialog({item,tip,title,close}:ShareProps & {close:()=>void}){
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
   const conversation=chatId(tip);
-  async function load(){
+  const load=React.useCallback(async()=>{
     const {data,error}=await supabase.from('pdf_answer_shares')
       .select('id,whole_chat,created_at,access_mode,owner_token,expires_at')
       .eq('conversation_id',conversation).is('revoked_at',null).order('created_at',{ascending:false});
     if(error) return setNotice('Could not load active links.');
     setLinks((data||[]).filter(l=>!l.expires_at || Date.parse(l.expires_at)>Date.now()));
-  }
-  useEffect(()=>{ref.current?.showModal();void load()},[conversation]);
+  },[conversation]);
+  useEffect(()=>{ref.current?.showModal();void load()},[load]);
   async function change(action:string,id=conversation){
     setBusy(true);setNotice('');setUrl('');
     try{
@@ -202,6 +202,7 @@ export function SharedStudy({token,embedded=false}:{token:string;embedded?:boole
   const scope = token + ':' + view?.version;
   const voice = usePdfVoice(scope);
   const [login,setLogin]=useState(false);
+  const [syncFailed,setSyncFailed]=useState(false);
   const [doc,setDoc]=useState<PdfDocument|null>(null);
   const [draft,setDraft]=useState<Draft>();
   const [conversationOnly,setConversationOnly]=useState(false);
@@ -212,14 +213,24 @@ export function SharedStudy({token,embedded=false}:{token:string;embedded?:boole
   const pending=React.useRef<{key:string;id:string}|null>(null);
   const refresh=React.useRef<()=>Promise<void>>(async()=>{});
   useEffect(()=>{
-    let generation=0,version:number|null=null;
+    let generation=0,version:number|null=null,reading=false;
     let viewer:string|null|undefined;
     async function read(full=false){
       const seq=++generation;
-      const {data,error}=await supabase.rpc('open_pdf_link',{p_token:token,p_version:full?null:version});
-      if(seq!==generation || data?.unchanged)return;
+      reading=true;
+      const {data,error}=await Promise.resolve(supabase.rpc('open_pdf_link',{p_token:token,p_version:full?null:version}))
+        .catch(()=>({data:null,error:true}));
+      if(seq!==generation)return;
+      reading=false;
+      setSyncFailed(Boolean(error));
+      if(error){
+        // Hide unverified content, but preserve the local unsent draft until
+        // a fresh authorization check confirms access or denies it.
+        setView(null);setDoc(null);version=null;return;
+      }
+      if(data?.unchanged)return;
       if(!embedded && data?.login && !error) signInForShare(token);
-      if(error || !data || data.login){
+      if(!data || data.login){
         setView(null);setDoc(null);setLogin(Boolean(data?.login));setDraft(undefined);version=null;return;
       }
       setLogin(false);setView(data);version=data.version;
@@ -229,9 +240,10 @@ export function SharedStudy({token,embedded=false}:{token:string;embedded?:boole
         if(seq===generation)setDoc(result.data);
       }else setDoc(null);
     }
-    const reload=()=>{if(!savingRef.current)void read(true)};
+    const reload=()=>{if(!document.hidden && !reading && !savingRef.current)void read()};
+    const restore=()=>{if(!reading&&!savingRef.current)void read(true)};
     refresh.current=()=>read(true);
-    reload();
+    restore();
     const {data:{subscription}}=supabase.auth.onAuthStateChange((event,session)=>{
       const next=session?.user.id??null;
       if(event==='INITIAL_SESSION'){viewer=next;return}
@@ -244,9 +256,10 @@ export function SharedStudy({token,embedded=false}:{token:string;embedded?:boole
     });
     // Link permissions are checked on every read. Don't publish private
     // share rows (including owner tokens) to a Realtime channel.
-    const timer=setInterval(()=>{if(!document.hidden && !savingRef.current)void read()},10000);
-    window.addEventListener('focus',reload);window.addEventListener('pageshow',reload);
-    return ()=>{generation++;subscription.unsubscribe();clearInterval(timer);window.removeEventListener('focus',reload);window.removeEventListener('pageshow',reload)};
+    const timer=setInterval(reload,10000);
+    document.addEventListener('visibilitychange',reload);
+    window.addEventListener('focus',reload);window.addEventListener('pageshow',restore);
+    return ()=>{generation++;subscription.unsubscribe();clearInterval(timer);window.removeEventListener('focus',reload);window.removeEventListener('pageshow',restore);document.removeEventListener('visibilitychange',reload)};
   },[token,embedded]);
   const canEdit=view?.mode==='edit' && !!view.document;
   async function save(input:Draft){
@@ -281,7 +294,7 @@ export function SharedStudy({token,embedded=false}:{token:string;embedded?:boole
         {(!view.document||conversationOnly)&&<p className="text-sm">Uses shared messages and general knowledge. The original PDF is private.</p>}
       </div>}
       <PdfMic key={scope} voice={voice} value={input.question} onChange={question=>setDraft({...input,question})} disabled={saving||stale}/>
-      <textarea readOnly={voice.recording} placeholder="Ask about this conversation or start a new question" className="w-full rounded-lg border bg-transparent p-3 text-base" required maxLength={2000} aria-label="Shared question" disabled={saving} value={input.question} onChange={e=>setDraft({...input,question:e.target.value})}/>
+      <textarea placeholder="Ask about this conversation or start a new question" className="w-full rounded-lg border bg-transparent p-3 text-base" required maxLength={2000} aria-label="Shared question" disabled={saving} value={input.question} onChange={e=>setDraft({...input,question:e.target.value})}/>
       <label>Marks <input type="number" className="w-20 rounded border bg-transparent p-2" required min={1} disabled={saving} value={input.marks||''} onChange={e=>setDraft({...input,marks:Number(e.target.value)})}/></label>
       <button disabled={voice.recording||saving||stale||!input.question.trim()}>{saving?'Generating...':index===null?'Ask follow-up':'Save & Regenerate'}</button>
       {draft&&<button type="button" disabled={voice.recording||saving} onClick={()=>{pending.current=null;setDraft(undefined)}}>Cancel</button>}
@@ -290,7 +303,7 @@ export function SharedStudy({token,embedded=false}:{token:string;embedded?:boole
   }
   return <div className="bg-white dark:bg-slate-950"><Container className={`mx-auto max-w-3xl space-y-6 break-words text-slate-900 dark:bg-slate-950 dark:text-white ${embedded?'py-3':'min-h-screen p-6'}`}>
     <header className="font-semibold">StudyMate AI &middot; Shared study notes {view && (view.mode==='read'?' / Read-only':' / Editable discussion')}</header>
-    {login?<p><a className="underline" href="/login" target="_blank" rel="noopener noreferrer">Sign in to StudyMate</a> and return to this tab to open the editable link.</p>:
+    {syncFailed?<p role="alert">Could not sync this discussion. <button type="button" className="underline" onClick={()=>void refresh.current()}>Retry sync</button></p>:login?<p><a className="underline" href="/login" target="_blank" rel="noopener noreferrer">Sign in to StudyMate</a> and return to this tab to open the editable link.</p>:
       view===undefined?'Loading...':!view?'This link is unavailable or has been revoked.':<>
       {view.mode==='edit' && <p>Changes and your public display name are visible to everyone using this link. The owner's private chat stays separate.
         {!view.document && ' Ask follow-ups below without uploading a PDF. A matching copy is needed only to search the PDF or edit existing turns.'}</p>}

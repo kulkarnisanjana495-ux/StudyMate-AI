@@ -116,3 +116,45 @@ test('dictation preserves intentional repetition and caps long questions',()=>{
   assert.equal(read({results:words}).finalTranscript,'very very good good');
   assert.equal(mergePromptWithTranscript('Typed', 'question '.repeat(500),2000).length,2000);
 });
+
+const mobileWords='Could you please explain what is the meaning of'.split(' ');
+const mobileSequence=[2,3,3,4,4,5,6,7,8,9].map(n=>mobileWords.slice(0,n).join(' '));
+const speechRow=(transcript:string,isFinal=true)=>({0:{transcript},length:1,isFinal});
+for(const mode of ['interim','final','adjacent finals','adjacent interims']){
+  test('mobile cumulative '+mode+' produces one question',()=>{
+    const read=createSpeechTranscript();
+    const rows:ReturnType<typeof speechRow>[]=[];
+    let output='';
+    for(const text of mobileSequence){
+      const final=mode.includes('final');
+      if(!mode.startsWith('adjacent'))rows.length=0;
+      rows.push(speechRow(text,final));
+      const result=read({results:rows,resultIndex:rows.length-1});
+      output=[result.finalTranscript,result.interimTranscript].filter(Boolean).join(' ');
+      assert.equal(output,text);
+    }
+    assert.equal(output,'Could you please explain what is the meaning of');
+  });
+}
+test('speech handles reset, multiple final slots, Unicode and older replay',()=>{
+  const read=createSpeechTranscript();
+  const emit=(...words:string[])=>read({resultIndex:0,results:words.map(t=>speechRow(t))}).finalTranscript;
+  assert.equal(emit('very','very','important'),'very very important');
+  assert.equal(emit(),'very very important');
+  assert.equal(emit('Very very important!'),'Very very important!');
+  assert.equal(emit('Very very'),'Very very important!');
+  const second=createSpeechTranscript();
+  const text='\u0915\u0948\u0938\u0947 \u0939\u094b';
+  assert.equal(second({results:[speechRow(text),speechRow(text+'?')]}).finalTranscript,text+'?');
+  const long='very very important '.repeat(80).trim();
+  assert.equal(createSpeechTranscript()({results:[speechRow(long),speechRow(long)]}).finalTranscript,long);
+});
+
+test('a reset can grow only its latest finalized segment',()=>{
+  const read=createSpeechTranscript();
+  const emit=(s:string)=>read({resultIndex:0,results:[speechRow(s)]}).finalTranscript;
+  assert.equal(emit('Explain'),'Explain');
+  assert.equal(emit('binary search'),'Explain binary search');
+  assert.equal(emit('binary search trees'),'Explain binary search trees');
+  assert.equal(read({resultIndex:1,results:[speechRow('binary search trees'),speechRow('binary search trees again')]}).finalTranscript,'Explain binary search trees again');
+});
