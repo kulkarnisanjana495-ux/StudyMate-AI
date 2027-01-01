@@ -32,7 +32,13 @@ begin
   if bound=p_session then return true; end if;
   if bound is not null then
     if exists(select from auth.sessions where id=bound and (not_after is null or not_after>now())) then return false; end if;
-    delete from public.restricted_attempt_sessions where auth_session=bound;
+    delete from public.restricted_attempt_sessions
+where auth_session=bound
+  and (
+    (p_kind='mock' and mock_id=p_attempt)
+    or
+    (p_kind='arena' and arena_id=p_attempt)
+  );
   end if;
   insert into public.restricted_attempt_sessions(mock_id,arena_id,auth_session)
     values(case when p_kind='mock' then p_attempt end,case when p_kind='arena' then p_attempt end,p_session);
