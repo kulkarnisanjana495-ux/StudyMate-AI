@@ -21,6 +21,7 @@ import type { Profile } from '../types/profile';
 export interface SignOutOptions {
   reason?: LogoutReason;
   skipRemote?: boolean;
+  scope?: 'local' | 'global';
 }
 
 interface AuthContextType extends AuthState {
@@ -50,6 +51,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [sessionSignInNonce, setSessionSignInNonce] = useState<number>(0);
   const activeUserIdRef = useRef<string | null>(null);
+
+  // Local session storage can outlive a deleted account. Recheck when the
+  // tab returns, without discarding a newer login or logging out on outages.
+  useEffect(() => {
+    if (!user?.id || !isConfigured) return;
+    let checking = false;
+    let active = true;
+    const revalidate = async () => {
+      if (checking || document.hidden) return;
+      checking = true;
+      try {
+        const {error} = await supabase.auth.getUser();
+        if (active && activeUserIdRef.current === user.id &&
+            (error?.code === 'user_not_found' || error?.code === 'session_not_found')) {
+          await supabase.auth.signOut({scope:'local'});
+        }
+      } catch { /* Temporary connectivity loss is not revocation. */ }
+      finally { checking = false; }
+    };
+    document.addEventListener('visibilitychange', revalidate);
+    return () => {active = false; document.removeEventListener('visibilitychange', revalidate);};
+  }, [user?.id, isConfigured, session?.access_token]);
 
   const loadProfileForUser = useCallback(async (currentUser: User | null | undefined) => {
     if (!currentUser?.id) return;
@@ -262,7 +285,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await Promise.race([disconnectDevice(owner).catch(() => {}), new Promise(resolve => setTimeout(resolve, 1500))]);
       }
       if (!options?.skipRemote) {
-        const { error: signOutError } = await supabase.auth.signOut();
+        const { error: signOutError } = await supabase.auth.signOut({ scope: options?.scope ?? 'local' });
         if (signOutError) {
           await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
         }

@@ -40,13 +40,16 @@ const proof=`select has_valid_admin_secret_session_proof(${uid},${sid}) as ok`;
 assert.equal((await q(proof)).ok,false);
 await q(`select record_admin_secret_session_proof(${uid},${sid},${cred},repeat('b',64))`);
 assert.equal((await q(proof)).ok,true);
-await db.exec('delete from auth.sessions');
-assert.equal((await q(proof)).ok,false);
+
 const nextSession="'40000000-0000-4000-8000-000000000001'";
 await db.exec(`insert into auth.sessions values(${nextSession},${uid});`);
 const nextProof=proof.replace(sid,nextSession);
 assert.equal((await q(nextProof)).ok,false);
 await q(`select record_admin_secret_session_proof(${uid},${nextSession},${cred},repeat('b',64))`);
+assert.equal((await q(nextProof)).ok,true);
+assert.equal((await q(proof)).ok,true);
+await db.exec(`delete from auth.sessions where id=${sid}`);
+assert.equal((await q(proof)).ok,false);
 assert.equal((await q(nextProof)).ok,true);
 await q(`select store_admin_account_secret(${uid},repeat('f',64),repeat('d',32),false,(select secret_selected_at from admin_accounts where user_id=${uid}))`);
 assert.equal((await q(nextProof)).ok,false);

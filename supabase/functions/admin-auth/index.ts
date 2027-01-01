@@ -45,7 +45,7 @@ type AdminSecretCredential = {
 };
 
 class RequestError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code = status >= 500 ? 'temporary_failure' : status === 401 ? 'invalid_credentials' : status === 429 ? 'rate_limited' : 'request_denied') {
     super(message);
   }
 }
@@ -69,7 +69,7 @@ async function verifiedUser(request: Request, admin: AdminClient) {
   if (!token) throw new RequestError(401, 'Sign in to use administrator authentication.');
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) throw new RequestError(401, 'Your session is invalid. Sign in again.');
-  if (!data.user.email_confirmed_at) throw new RequestError(403, 'Please verify your email address first.');
+  if (!data.user.email_confirmed_at) throw new RequestError(403, 'Please verify your email address first.', 'email_unverified');
   return data.user;
 }
 
@@ -89,7 +89,7 @@ async function authenticatedUser(request: Request, admin: AdminClient) {
   const user = await verifiedUser(request, admin);
   if (user.app_metadata?.account_role !== 'admin') {
     if (isStudentAccount(user.app_metadata?.account_role)) {
-      throw new RequestError(403, 'This account is registered as a student. Please use Student Login.');
+      throw new RequestError(403, 'This account is registered as a student. Please use Student Login.', 'student_account');
     }
     throw new RequestError(403, 'A verified administrator account is required.');
   }
@@ -252,7 +252,7 @@ async function beginRegistration(admin: AdminClient, input: unknown) {
     p_expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
   });
   if (error) {
-    if (error.code === '23505') throw new RequestError(409, error.message || 'Email or Admin ID is already registered.');
+    if (error.code === '23505') throw new RequestError(409, 'Email or Admin ID is already registered or signup is pending.');
     throw new RequestError(500, 'Admin Signup could not be started.');
   }
   return { registration_token: registrationToken };
@@ -275,11 +275,16 @@ async function completeRegistration(request: Request, admin: AdminClient, signup
   const token = typeof signupToken === 'string' && signupToken ? signupToken : typeof user.user_metadata?.admin_registration_token === 'string'
     ? user.user_metadata.admin_registration_token : '';
   const hasValidSignupIntent = /^[0-9a-f]{64}$/i.test(token);
+  // New OAuth signups also begin with the default student role. A token
+  // must still be verified against the server-issued, pre-signup intent.
+  if (!account && !token && isStudentAccount(user.app_metadata?.account_role)) {
+    throw new RequestError(403, 'This account is registered as a student. Please use Student Login.', 'student_account');
+  }
   if (!canCompleteAdminRegistration({
     emailVerified: Boolean(user.email_confirmed_at),
     hasTrustedAdminAccount: Boolean(account),
     hasValidSignupIntent,
-  })) throw new RequestError(403, 'This account has no valid server-issued Admin Signup intent.');
+  })) throw new RequestError(403, 'Start administrator registration again.', 'intent_missing');
   if (!account) {
     // Supabase Auth supplies these identities. Client profile metadata and
     // callback parameters cannot establish ownership of the provider email.
@@ -289,15 +294,24 @@ async function completeRegistration(request: Request, admin: AdminClient, signup
         identity.provider === provider &&
         identity.identity_data?.email_verified === true &&
         String(identity.identity_data?.email || '').trim().toLowerCase() === user.email?.trim().toLowerCase());
-      if (!verified) throw new RequestError(403, 'The provider did not confirm the administrator email.');
+      if (!verified) throw new RequestError(403, 'The provider did not confirm the administrator email.', 'provider_email_unverified');
     }
     const tokenHash = await hashRegistrationToken(token);
+    const {data:intent,error:intentError} = await admin.from('admin_registration_intents')
+      .select('created_at,expires_at,consumed_at').eq('email',user.email!.trim().toLowerCase())
+      .eq('token_hash',tokenHash).maybeSingle();
+    if (intentError) throw new RequestError(503,'Administrator registration is temporarily unavailable.');
+    if (!intent || intent.consumed_at || Date.parse(intent.created_at)>Date.parse(user.created_at)) {
+      throw new RequestError(403,'Start administrator registration again.', 'intent_missing');
+    }
+    if (Date.parse(intent.expires_at)<=Date.now()) throw new RequestError(403,'Registration expired. Start administrator signup again.', 'intent_expired');
     const { data, error } = await admin.rpc('complete_admin_account_registration', {
       p_user_id: user.id, p_email: user.email || '', p_token_hash: tokenHash,
     });
     if (error || !data) {
       if (error?.code === '23505') throw new RequestError(409, 'The administrator account or Admin ID already exists.');
-      throw new RequestError(403, 'The verified Admin Signup intent could not be validated.');
+      if (error && error.code !== '42501') throw new RequestError(503, 'Administrator registration is temporarily unavailable.');
+      throw new RequestError(403, 'Start administrator registration again.', 'intent_missing');
     }
     account = data as AdminAccount;
   }
@@ -477,7 +491,7 @@ async function verifySecret(request: Request, admin: AdminClient, input: unknown
     throw new RequestError(423, 'This administrator account is temporarily locked after failed secret-key attempts.');
   }
   if (!attempt.credentialValid) {
-    throw new RequestError(403, 'Invalid administrator secret key.');
+    throw new RequestError(403, 'Invalid administrator secret key.', 'invalid_secret');
   }
 
   if (!matchedCredential) {
@@ -725,8 +739,9 @@ Deno.serve(async (request) => {
     throw new RequestError(400, 'Unknown admin-auth action.');
   } catch (error) {
     const status = error instanceof RequestError ? error.status : 500;
-    const message = error instanceof Error ? error.message : 'Administrator authentication failed.';
-    if (!(error instanceof RequestError)) console.error('[admin-auth] request failed:', message);
-    return response(request, { error: message }, status);
+    const message = error instanceof RequestError && status < 500 ? error.message : 'Administrator authentication is temporarily unavailable.';
+    const code = error instanceof RequestError ? error.code : 'temporary_failure';
+    if (status >= 500) console.error('[admin-auth] request failed', {status,code});
+    return response(request, { error: message, code }, status);
   }
 });

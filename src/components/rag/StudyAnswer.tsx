@@ -1,3 +1,4 @@
+import { signInForShare } from '../../services/auth/returnTo';
 import { PdfMic, PdfListen, usePdfVoice } from './PdfVoice';
 import {shareUrl,checkShareOrigin} from '../../services/pdfLearning/shareUrl';
 import {createPortal} from 'react-dom';
@@ -167,6 +168,7 @@ export function SharedStudy({token}:{token:string}){
       const seq=++generation;
       const {data,error}=await supabase.rpc('open_pdf_link',{p_token:token,p_version:full?null:version});
       if(seq!==generation || data?.unchanged)return;
+      if(data?.login && !error) signInForShare(token);
       if(error || !data || data.login){
         setView(null);setDoc(null);setLogin(Boolean(data?.login));setDraft(undefined);version=null;return;
       }
@@ -225,7 +227,7 @@ export function SharedStudy({token}:{token:string}){
       <label>Marks <input type="number" className="w-20 rounded border bg-transparent p-2" required min={1} disabled={saving} value={input.marks||''} onChange={e=>setDraft({...input,marks:Number(e.target.value)})}/></label>
       <button disabled={voice.recording||saving||stale||!input.question.trim()}>{saving?'Generating...':index===null?'Ask follow-up':'Save & Regenerate'}</button>
       {draft&&<button type="button" disabled={voice.recording||saving} onClick={()=>setDraft(undefined)}>Cancel</button>}
-      {stale && <p role="alert">This copy changed. Copy your draft, cancel and review the latest messages before retrying.</p>}
+      {stale && <p role="alert">This copy changed. Review the latest messages before retrying. {index===null && <button type="button" disabled={saving || voice.recording} onClick={()=>setDraft({...input,version:view.version})}>Keep draft with latest version</button>}{index!==null && ' Cancel and reopen the edit.'}</p>}
     </form>
   }
   return <div className="bg-white dark:bg-slate-950"><main className="mx-auto min-h-screen max-w-3xl space-y-6 break-words p-6 text-slate-900 dark:bg-slate-950 dark:text-white">
@@ -233,7 +235,7 @@ export function SharedStudy({token}:{token:string}){
     {login?<p><a className="underline" href="/login" target="_blank" rel="noopener noreferrer">Sign in to StudyMate</a> and return to this tab to open the editable link.</p>:
       view===undefined?'Loading...':!view?'This link is unavailable or has been revoked.':<>
       {view.mode==='edit' && <p>Changes are visible to everyone using this link. The owner's private chat stays separate.
-        {!view.document && ' For PDF-specific answers, editing or regeneration, prepare a matching PDF in your library and refresh.'}</p>}
+        {!view.document && ' Ask follow-ups below without uploading a PDF. A matching copy is needed only to search the PDF or edit existing turns.'}</p>}
       {view.messages.map((row,i)=>{
         const source_pages=row.pages.map(p=>({page:p.page,printedPage:p.printed,excerpt:'',diagram:p.figure?{box:p.box||null,figure:p.label||'',caption:p.caption,asset:p.asset}:undefined}));
         const input={index:i,question:row.question,marks:row.marks,version:view.version};

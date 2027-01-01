@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  extractSpeechTranscript,
+  createSpeechTranscript,
   formatMarkdownForSpeech,
   getSpeechRecognitionConstructor,
   isSpeechRecognitionSupported,
@@ -115,23 +115,25 @@ export function useVoiceRecognition({
         }
       };
 
+      const transcript = createSpeechTranscript();
+      let displayed = value;
       recognition.onresult = (event) => {
         if (cancelledRef.current || recognitionRef.current !== recognition) return;
         const { finalTranscript, interimTranscript: currentInterim } =
-          extractSpeechTranscript(event);
+          transcript(event);
         setInterimTranscript(currentInterim);
         const spokenCombined = [finalTranscript, currentInterim]
           .filter(Boolean)
           .join(' ');
-        if (spokenCombined) {
-          onChangeRef.current(
-            mergePromptWithTranscript(baseTextRef.current, spokenCombined, maxLength)
-          );
+        const next = mergePromptWithTranscript(baseTextRef.current, spokenCombined, maxLength);
+        if (next !== displayed) {
+          displayed = next;
+          onChangeRef.current(next);
         }
       };
 
       recognition.onerror = (event) => {
-        if (cancelledRef.current) return;
+        if (cancelledRef.current || recognitionRef.current !== recognition) return;
         const friendly = mapSpeechRecognitionError(event.error);
         if (friendly) {
           setVoiceError(friendly);
@@ -175,7 +177,7 @@ export function useVoiceRecognition({
         active.onerror = null;
         active.onend = null;
         try {
-          active.abort?.();
+          if (active.abort) active.abort(); else active.stop();
         } catch {
           // Ignore cleanup errors
         }

@@ -1,50 +1,32 @@
-import { supabase, SUPABASE_URL } from '../../lib/supabase';
+import { supabase } from '../../lib/supabase';
 
-type AdminAuthResponse<T> = T & { error?: string };
+export const studentMismatch = 'This account is registered as a student. Please use Student Login.';
+export class AdminAuthError extends Error {
+  constructor(readonly code:string, message:string) { super(message); }
+}
 
 async function invokeAdminAuth<T>(action: string, fields: Record<string, unknown> = {}): Promise<T> {
-  const functionUrl = `${SUPABASE_URL.replace(/\/$/, '')}/functions/v1/admin-auth`;
-  const { data, error } = await supabase.functions.invoke('admin-auth', { body: { action, ...fields } });
-  if (error || !data || typeof data !== 'object' || typeof data.error === 'string') {
-    const context = error && typeof error === 'object' && 'context' in error
-      ? (error as { context?: unknown }).context
-      : null;
-    let responseStatus: number | null = null;
-    let responseBody: unknown = null;
-    let responseRequestId: string | null = null;
-    if (context instanceof Response) {
-      responseStatus = context.status;
-      responseRequestId = context.headers.get('x-request-id') || context.headers.get('sb-request-id');
-      try {
-        const text = await context.clone().text();
-        try { responseBody = JSON.parse(text); } catch { responseBody = text || null; }
-        if (!responseRequestId && responseBody && typeof responseBody === 'object' && 'request_id' in responseBody) {
-          responseRequestId = String((responseBody as { request_id: unknown }).request_id);
-        }
-      } catch { /* A network failure has no readable response body. */ }
-    }
-    const fetchCause = context instanceof Error ? context.message : null;
-    const responseMessage = responseBody && typeof responseBody === 'object' && 'error' in responseBody
-      ? String((responseBody as { error: unknown }).error)
-      : null;
-    const message = typeof data === 'object' && data && typeof data.error === 'string'
-      ? data.error
-      : responseMessage || (error instanceof Error ? error.message : 'Administrator authentication request failed.');
-    console.error('[admin-auth] Edge Function request failed', {
-      functionUrl,
-      action,
-      errorType: error instanceof Error ? error.name : 'UnknownError',
-      httpStatus: responseStatus,
-      requestId: responseRequestId,
-      responseBody,
-      fetchCause,
-    });
-    const diagnostic = responseStatus === null
-      ? `Request to ${functionUrl} did not receive an HTTP response${fetchCause ? ` (${fetchCause})` : ''}.`
-      : `Request to ${functionUrl} returned HTTP ${responseStatus}${responseRequestId ? ` (request ${responseRequestId})` : ''}.`;
-    throw new Error(`${message} ${diagnostic}`);
-  }
-  return data as T;
+  const {data,error} = await supabase.functions.invoke('admin-auth',{body:{action,...fields}})
+    .catch(()=>{throw new AdminAuthError('network_failure','Check your connection and try again.');});
+  if (!error && data && typeof data==='object' && !data.error) return data as T;
+  const response = error?.context instanceof Response ? error.context : null;
+  const body = response ? await response.clone().json().catch(()=>null) : data;
+  if (error && !response) throw new AdminAuthError('network_failure','Check your connection and try again.');
+  if (!body || response?.status>=500) throw new AdminAuthError('temporary_failure','Administrator authentication is temporarily unavailable.');
+  const message = typeof body.error==='string' ? body.error : '';
+  const code = body.code || (message===studentMismatch ? 'student_account' : 'request_denied');
+  const messages:Record<string,string> = {
+    student_account:studentMismatch,
+    intent_missing:'Start administrator signup before continuing.',
+    intent_expired:'Your registration expired. Start administrator signup again.',
+    email_unverified:'Please verify your email address before signing in.',
+    provider_email_unverified:'Your provider did not verify this email. Use a verified provider account.',
+    invalid_secret:'Invalid administrator secret key.',
+    invalid_credentials:'Your credentials are invalid or expired. Sign in again.',
+  };
+  const safe = action!=='complete_registration' && message && message.length<300 && !/https?:|\bHTTP\b|\b[45]\d\d\b|\n|stack trace|server-issued/i.test(message);
+  throw new AdminAuthError(code, Object.hasOwn(messages,code) ? messages[code] :
+    safe ? message : 'Administrator authentication could not be completed. Please try again.');
 }
 
 export interface AdminAccountSecretOptions {

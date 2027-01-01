@@ -204,8 +204,8 @@ export async function signInWithOAuth(provider: 'google' | 'github'): Promise<{ 
   return signInWithGithub();
 }
 
-export async function signOut(): Promise<void> {
-  const { error } = await supabase.auth.signOut();
+export async function signOut(scope: 'local' | 'global' = 'local'): Promise<void> {
+  const { error } = await supabase.auth.signOut({ scope });
   if (error) {
     throw new Error(formatAuthError(error));
   }

@@ -80,3 +80,28 @@ it('reads math and visible text without markup, links or fenced code',()=>{
   expect(text).toContain('Distance');
   expect(text).not.toMatch(/hidden|https|[<>*#]/);
 });
+
+it.each(['SpeechRecognition','webkitSpeechRecognition'])('isolates %s callbacks across stop, restart and remount',key=>{
+  let current:any;
+  vi.stubGlobal(key,class {
+    start(){current=this}
+    stop(){current.onend()}
+    abort(){}
+  });
+  mount();
+  const event=(transcript:string,isFinal=true)=>({resultIndex:0,results:[{0:{transcript},isFinal}]});
+  click('Dictate question');
+  const late=current.onresult, error=current.onerror;
+  act(()=>{late(event('first',false));late(event('first'));late(event('first'))});
+  click('Stop recording');
+  click('Dictate question');
+  act(()=>{late(event('old'));error({error:'not-allowed'});current.onresult(event('second'))});
+  expect(view.querySelector('textarea')?.value).toBe('Draft first second');
+  const previous=current.onresult;
+  act(()=>root.unmount());
+  mount();
+  click('Dictate question');
+  act(()=>{previous(event('old'));current.onresult(event('new'))});
+  click('Stop recording');
+  expect(view.querySelector('textarea')?.value).toBe('Draft new');
+});

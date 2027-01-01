@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  createSpeechTranscript,
   extractSpeechTranscript,
   formatMarkdownForSpeech,
   getSpeechRecognitionConstructor,
@@ -94,4 +95,24 @@ test('formatMarkdownForSpeech cleans markdown syntax into natural spoken text', 
     spoken,
     'Binary Search Trees. A BST satisfies: Left subtree < root Right subtree > details. code block omitted.'
   );
+});
+
+test('interim revisions and repeated finals replace slots, including mobile cumulative hypotheses',()=>{
+  const read=createSpeechTranscript();
+  const emit=(i:number,...text:string[])=>read({resultIndex:i,results:text.map(t=>({isFinal:t.startsWith('!'),length:1,0:{transcript:t.replace(/^!/,'')}}))});
+  assert.equal(emit(0,'Explain').interimTranscript,'Explain');
+  assert.equal(emit(0,'Explain').interimTranscript,'Explain');
+  assert.equal(emit(1,'Explain','Explain the OSI').interimTranscript,'Explain the OSI');
+  assert.equal(emit(0,'!Explain','Explain the OSI model').interimTranscript,'the OSI model');
+  assert.equal(emit(1,'!Explain','!Explain the OSI model').finalTranscript,'Explain the OSI model');
+  assert.equal(emit(0,'!Explain','!Explain the OSI model').finalTranscript,'Explain the OSI model');
+  assert.equal(emit(0,'!in detail').finalTranscript,'Explain the OSI model in detail');
+  assert.equal(emit(0,'!in detail').finalTranscript,'Explain the OSI model in detail');
+  assert.equal(emit(0).finalTranscript,'Explain the OSI model in detail');
+});
+test('dictation preserves intentional repetition and caps long questions',()=>{
+  const read=createSpeechTranscript();
+  const words=['very','very','good good'].map(transcript=>({isFinal:true,length:1,0:{transcript}}));
+  assert.equal(read({results:words}).finalTranscript,'very very good good');
+  assert.equal(mergePromptWithTranscript('Typed', 'question '.repeat(500),2000).length,2000);
 });
