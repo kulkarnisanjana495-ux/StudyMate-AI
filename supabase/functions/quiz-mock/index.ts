@@ -1,3 +1,4 @@
+import {bindAttemptSession,attemptSessionError} from '../_shared/attemptSession.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { quizMockJsonResponse as corsJsonResponse, quizMockPreflightResponse } from '../_shared/quizMockCors.ts';
 import { parseQuizMockViolationRequest, QUIZ_MOCK_ACTIONS, validateQuizMockActionRequest } from '../_shared/quizMockContract.ts';
@@ -447,6 +448,10 @@ Deno.serve(async (request) => {
 
 
     if (action === QUIZ_MOCK_ACTIONS.deleteSession) {
+      const target = await getOwnedSession(userClient, body.session_id, auth.user.id);
+      if (target.session?.session_type==='mock' && target.session.status==='in_progress') {
+        return quizMockJsonResponse(request,{error:'Submit this mock test before deleting it.'},409);
+      }
       const deletion = await deleteOwnedQuizMockSession(body.session_id, auth.user.id, {
         isOwnedByUser: async (sessionId, userId) => {
           const { data, error } = await userClient.from('quiz_mock_sessions').select('id')
@@ -478,6 +483,13 @@ Deno.serve(async (request) => {
     const owned = await getOwnedSession(userClient, body.session_id, auth.user.id);
     if (!owned.session) return quizMockJsonResponse(request, { error: owned.error }, 404);
     let session = owned.session as Record<string, unknown>;
+
+    if (session.session_type==='mock' && (session.status==='in_progress' ||
+        (action===QUIZ_MOCK_ACTIONS.startMock && session.status==='ready'))) {
+      if (!await bindAttemptSession(admin,authorization.replace(/^Bearer\s+/i,'').trim(),auth.user.id,'mock',session.id)) {
+        return quizMockJsonResponse(request,{error:attemptSessionError},409);
+      }
+    }
 
     if (action === QUIZ_MOCK_ACTIONS.recordViolation) {
       if (session.session_type !== 'mock' || session.status !== 'in_progress') {

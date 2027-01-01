@@ -1,4 +1,4 @@
-import { returnTo } from '../services/auth/returnTo';
+import { resumeStudent } from '../services/auth/returnTo';
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -63,7 +63,7 @@ export const CompleteProfilePage: React.FC = () => {
   // If already profile-complete, redirect to dashboard
   useEffect(() => {
     if (profile && isProfileComplete(profile)) {
-      navigate(returnTo('student'), { replace: true });
+      resumeStudent(navigate);
     }
   }, [profile, navigate]);
 

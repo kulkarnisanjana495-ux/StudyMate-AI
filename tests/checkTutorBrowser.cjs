@@ -190,10 +190,10 @@ const assert=require('node:assert/strict');
   await page.getByText('Make editable').click();
   await page.getByText('Make read-only').waitFor();
   await guest.reload();
-  await guest.getByText('Sign in to StudyMate').waitFor();
+  await guest.waitForURL('**/login');
   assert.equal(await guest.locator('article').count(),0);
   loggedIn=true;
-  await guest.reload();
+  await guest.goto(url);
   await guest.getByText('Edit Question').first().waitFor();
   await guest.evaluate(async()=>{
     const {supabase}=await import('/src/lib/supabase.ts');

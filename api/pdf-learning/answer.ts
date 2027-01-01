@@ -587,6 +587,11 @@ export async function POST(request: Request): Promise<Response> {
     if (!question || question.length > 2000) throw new ApiError(400, 'Questions must be between 1 and 2,000 characters.');
     if (typeof marks !== 'number' || !Number.isSafeInteger(marks) || marks < 1 || marks > 2_147_483_647) throw new ApiError(400, 'Marks must be a positive whole number.');
 
+    const trace=(response:Response,fixture=false)=>{
+      response.headers.set('X-PDF-Request-Id',requestId);
+      response.headers.set('X-PDF-Generation',fixture?'fixture':'pdf-rag-v2');
+      return response;
+    };
     const shared = 'shareToken' in body;
     function sharingError(message:string) {
       if(message==='Conflict') return new ApiError(409,'Another edit was saved. Review the updated conversation and retry.');
@@ -616,7 +621,7 @@ export async function POST(request: Request): Promise<Response> {
           if(code===422)throw new ApiError(422,'Try a different question or prepare a matching PDF for document-specific details.');
           throw new ApiError(503,'The follow-up could not be saved. Refresh before retrying.');
         }
-        return json({updated:true});
+        return trace(json({updated:true}));
       }
       const {data:job,error}=await client.rpc('begin_pdf_edit',{
         p_token:shareToken,p_version:shareVersion,p_index:editIndex??null,p_question:question,p_marks:marks
@@ -784,11 +789,6 @@ export async function POST(request: Request): Promise<Response> {
     };
     let attempt=0;
 
-    const trace=(response:Response)=>{
-      response.headers.set('X-PDF-Request-Id',requestId);
-      response.headers.set('X-PDF-Generation',localFixture?'fixture':'pdf-rag-v2');
-      return response;
-    };
     const saveAnswer = async (result: PdfAnswerPayload, provider: string) => {
       const hints=result.diagram_available?[{page:result.diagram_page,box:result.diagram_box,figure:result.figure_number},...(result.additional_diagrams||[])]:[];
       const diagrams=chooseFigures(layouts,retrievalQuestion,pageTexts,hints);
@@ -825,9 +825,9 @@ export async function POST(request: Request): Promise<Response> {
         const p_images=await shareImages(client!,userId,[{id:historyId,document_id:documentId,parent_id:null,source_pages:citations}]);
         const {error}=await client!.rpc('finish_pdf_edit',{p_job:historyId,p_images});
         if(error) throw sharingError(error.message);
-        return trace(json({updated:true}));
+        return trace(json({updated:true}),localFixture);
       }
-      return trace(json({conversation_id:history.conversation_id,parent_id:history.parent_id,revision_of:history.revision_of,created_at:history.created_at,id:historyId, marks_allocation:result.marks_allocation, status, answer: formattedAnswer, source_pages: citations }));
+      return trace(json({conversation_id:history.conversation_id,parent_id:history.parent_id,revision_of:history.revision_of,created_at:history.created_at,id:historyId, marks_allocation:result.marks_allocation, status, answer: formattedAnswer, source_pages: citations }),localFixture);
     };
 
     if(!localFixture) {

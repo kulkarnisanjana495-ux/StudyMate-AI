@@ -1,4 +1,4 @@
-import { returnTo } from '../services/auth/returnTo';
+import { resumeStudent } from '../services/auth/returnTo';
 import React, { useState, useEffect } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import {
@@ -95,7 +95,7 @@ export const VerifyEmailPage: React.FC = () => {
                 variant="primary"
                 className="w-full"
                 size="lg"
-                onClick={() => navigate(isAdmin ? '/auth/callback?admin=true' : returnTo('student'))}
+                onClick={() => isAdmin ? navigate('/auth/callback?admin=true') : resumeStudent(navigate)}
                 rightIcon={<ArrowRight className="w-4 h-4" />}
               >
                 {isAdmin ? 'Setup Secret Key' : 'Go to Dashboard'}

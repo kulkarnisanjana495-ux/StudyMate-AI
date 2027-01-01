@@ -12,6 +12,7 @@ await exec(`
 create role anon; create role authenticated; create role service_role;
 create schema auth;
 create table auth.users(id uuid primary key);
+create table auth.sessions(id uuid primary key default gen_random_uuid(), user_id uuid references auth.users(id) on delete cascade);
 create table colleges(id uuid primary key);
 create table live_quizzes(id uuid primary key, created_by uuid references auth.users on delete restrict, archived_by uuid references auth.users);
 create table live_quiz_admin_colleges(invited_by uuid references auth.users, approved_by uuid references auth.users);
@@ -35,6 +36,7 @@ insert into live_quiz_attempts values ('${attempt}','${entry}');
 insert into live_quiz_results values ('${entry}','${attempt}');
 insert into live_quiz_fullscreen_incidents values ('${entry}','${student}','${actor}','${attempt}');
 insert into live_quiz_reopen_permissions values ('${actor}');
+insert into auth.sessions(user_id) values ('${student}'),('${actor}'),('${other}');
 insert into live_quiz_security_audit_logs values ('${actor}','${student}','${entry}','${attempt}','${entry}','${entry}','${quiz}');
 insert into live_quiz_result_history values ('${quiz}','${attempt}','${entry}','${entry}');
 ${read('20261216190000_dynamic_columns_permanent_quiz_delete')}
@@ -49,7 +51,8 @@ for(const [table,fn] of [['security_audit_logs','security_audit_log'],['result_h
 }
 await exec(`delete from auth.users where id='${actor}'; delete from auth.users where id='${student}'`);
 const count=async table=>(await db.query('select count(*)::int n from '+table)).rows[0].n;
-for(const table of ['live_quiz_reopen_permissions','live_quiz_participants','auth.users','live_quiz_security_audit_logs','live_quiz_result_history'])assert.equal(await count(table),1,table);
+assert.equal((await db.query('select user_id from auth.sessions')).rows[0].user_id,other);
+for(const table of ['auth.sessions','live_quiz_reopen_permissions','live_quiz_participants','auth.users','live_quiz_security_audit_logs','live_quiz_result_history'])assert.equal(await count(table),1,table);
 await assert.rejects(exec(`delete from auth.users where id='${other}'`),error=>['23001','23503'].includes(error.code));
 await exec('set role authenticated');
 await assert.rejects(exec(`select permanently_delete_live_quiz('${quiz}')`),{code:'42501'});

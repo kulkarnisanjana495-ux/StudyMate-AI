@@ -87,28 +87,56 @@ export function mapSpeechRecognitionError(errorCode?: string): string {
   }
 }
 
-export function extractSpeechTranscript(event: SpeechRecognitionEventLike): {
-  finalTranscript: string;
-  interimTranscript: string;
-} {
-  const finalParts: string[] = [];
-  const interimParts: string[] = [];
+// Results are a mutable snapshot. Some recognizers return cumulative
+// hypotheses in adjacent slots or restart numbering within one recording.
+export function createSpeechTranscript() {
+  type Slot = { text:string; final:boolean };
+  let slots: Slot[] = [];
+  let previousFinal = '';
+  let completed = '';
+  const join = (a:string,b:string) => [a,b].filter(Boolean).join(' ');
+  const expands = (text:string, prefix:string) =>
+    !!prefix && text.toLowerCase().startsWith(prefix.toLowerCase()+' ');
 
-  for (let index = 0; index < event.results.length; index += 1) {
-    const result = event.results[index];
-    const segment = result?.[0]?.transcript?.trim();
-    if (!segment) continue;
-    if (result.isFinal) {
-      finalParts.push(segment);
-    } else {
-      interimParts.push(segment);
+  return (event: SpeechRecognitionEventLike) => {
+    if (!event.results.length) {
+      completed=previousFinal;
+      slots=[];
+      return {finalTranscript:completed,interimTranscript:''};
     }
-  }
-
-  return {
-    finalTranscript: finalParts.join(' '),
-    interimTranscript: interimParts.join(' '),
+    const from = Math.min(event.resultIndex ?? 0, slots.length, event.results.length);
+    const next = slots.slice(0,from);
+    for (let i=from;i<event.results.length;i++) {
+      const row = event.results[i];
+      next.push({text:row?.[0]?.transcript?.trim() || '',final:!!row?.isFinal});
+    }
+    const first = next[0];
+    if (from===0 && slots[0]?.final && first &&
+        first.text!==slots[0].text && !expands(first.text,previousFinal)) {
+      completed=previousFinal;
+    }
+    if (first && (first.text===completed || expands(first.text,completed))) completed='';
+    slots=next;
+    let finalTranscript=completed, interimTranscript='';
+    for (const {text,final} of slots) {
+      if (!text) continue;
+      if (final) {
+        // Distinct finalized slots can intentionally contain identical words.
+        finalTranscript=expands(text,finalTranscript) ? text : join(finalTranscript,text);
+        interimTranscript='';
+      } else {
+        const revised = expands(text,finalTranscript) ? text.slice(finalTranscript.length+1) : text;
+        if (revised===finalTranscript || revised===interimTranscript) continue;
+        interimTranscript=expands(revised,interimTranscript) ? revised : join(interimTranscript,revised);
+      }
+    }
+    previousFinal=finalTranscript;
+    return {finalTranscript,interimTranscript};
   };
+}
+
+export function extractSpeechTranscript(event: SpeechRecognitionEventLike) {
+  return createSpeechTranscript()(event);
 }
 
 export function mergePromptWithTranscript(baseText: string, spokenText: string, maxLength = 1500): string {

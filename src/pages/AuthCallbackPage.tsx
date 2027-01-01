@@ -1,4 +1,4 @@
-import { returnTo } from '../services/auth/returnTo';
+import { resumeStudent } from '../services/auth/returnTo';
 import React, { useEffect, useState, useRef } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import {
@@ -14,7 +14,7 @@ import { fetchProfile, isProfileComplete } from '../services/profile/profileServ
 import { resendVerificationEmail, formatAuthError } from '../services/auth/authService';
 import { saveAdminLocalMapping } from '../services/liveQuizArena/liveQuizArenaService';
 import { normalizeAdminId } from '../../supabase/functions/_shared/liveQuizArenaContract';
-import { completeAdminAccountRegistration } from '../services/auth/adminAuthService';
+import { AdminAuthError, completeAdminAccountRegistration } from '../services/auth/adminAuthService';
 import { Button } from '../components/ui/Button';
 import { Alert } from '../components/ui/Alert';
 import { BackButton } from '../components/BackButton';
@@ -25,6 +25,7 @@ export const AuthCallbackPage: React.FC = () => {
 
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [allowResend,setAllowResend]=useState(false);
   const [resendEmail, setResendEmail] = useState<string>('');
   const [resending, setResending] = useState(false);
   const [resendFeedback, setResendFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -61,7 +62,7 @@ export const AuthCallbackPage: React.FC = () => {
         // ignore history error
       }
 
-      setStatus('success');
+
 
       let authenticatedUser: any = null;
       try {
@@ -71,7 +72,13 @@ export const AuthCallbackPage: React.FC = () => {
         // use fallback
       }
 
-      if (!authenticatedUser?.email_confirmed_at || authenticatedUser.id !== userId) {
+      if (!authenticatedUser || authenticatedUser.id !== userId) {
+        setStatus('error');
+        setErrorMessage('Could not verify your session. Please sign in again.');
+        return;
+      }
+      if (!authenticatedUser.email_confirmed_at) {
+        setAllowResend(true);
         setStatus('error');
         setErrorMessage('Email Not Verified. Confirm your email before signing in.');
         return;
@@ -80,12 +87,17 @@ export const AuthCallbackPage: React.FC = () => {
 
       // Strict role rejection in callback:
       if (!adminRedirect && isRegisteredAdmin) {
-        await supabase.auth.signOut();
+        await supabase.auth.signOut({scope:'local'});
         setStatus('error');
         setErrorMessage('This account is registered as an administrator. Please use Admin Login.');
         return;
       }
 
+      if (adminRedirect && !authenticatedUser.email) {
+        setStatus('error');
+        setErrorMessage('Use a provider account with a verified email address.');
+        return;
+      }
       if (adminRedirect && authenticatedUser.email) {
         let registration: Awaited<ReturnType<typeof completeAdminAccountRegistration>>;
         try {
@@ -94,13 +106,20 @@ export const AuthCallbackPage: React.FC = () => {
           registration = await completeAdminAccountRegistration(intent || undefined);
           sessionStorage.removeItem('admin_oauth_intent');
         } catch (registrationError) {
+          if (registrationError instanceof AdminAuthError && registrationError.code==='student_account') {
+            sessionStorage.removeItem('admin_oauth_intent');
+            await supabase.auth.signOut({scope:'local'}).catch(()=>{});
+            navigate('/admin/login',{replace:true,state:{adminError:'student_account'}});
+            return;
+          }
+          setAllowResend(registrationError instanceof AdminAuthError && registrationError.code==='email_unverified');
           console.error('[admin-auth] registration finalization failed', {
             stage: 'email_verification_callback',
             errorName: registrationError instanceof Error ? registrationError.name : 'UnknownError',
           });
           if (!isCancelled) {
             setStatus('error');
-            setErrorMessage(registrationError instanceof Error
+            setErrorMessage(registrationError instanceof AdminAuthError
               ? registrationError.message
               : 'Administrator account registration could not be completed.');
           }
@@ -136,6 +155,7 @@ export const AuthCallbackPage: React.FC = () => {
         return;
       }
 
+      setStatus('success');
       let isComplete = false;
       try {
         const userProfile = await fetchProfile(userId);
@@ -146,7 +166,7 @@ export const AuthCallbackPage: React.FC = () => {
 
       if (!isCancelled) {
         if (isComplete) {
-          navigate(returnTo('student'), { replace: true });
+          resumeStudent(navigate);
         } else {
           navigate('/complete-profile', { replace: true });
         }
@@ -171,15 +191,16 @@ export const AuthCallbackPage: React.FC = () => {
 
         const rawError = urlError || hashError;
         if (rawError) {
-          console.error('OAuth / verification error in URL:', rawError);
+
           const lower = rawError.toLowerCase();
           let friendly = 'Sign-in could not be completed. Please try again.';
           if (lower.includes('access_denied')) {
             friendly = 'Authorization was denied. Please try again.';
           } else if (lower.includes('otp_expired') || lower.includes('expired')) {
+            setAllowResend(url.searchParams.get('type')==='signup' || url.searchParams.get('type')==='email');
             friendly = 'This verification link has expired or has already been used. Please request a new verification email.';
           } else {
-            friendly = formatAuthError(rawError);
+            friendly = 'Sign-in could not be completed. Please try again.';
           }
 
           if (!isCancelled) {
@@ -199,10 +220,12 @@ export const AuthCallbackPage: React.FC = () => {
           });
 
           if (otpError) {
-            console.error('Email verification OTP error:', otpError);
+
             if (!isCancelled) {
               setStatus('error');
-              setErrorMessage('Email verification could not be completed. Please request a new verification email.');
+              const signup = otpType==='signup' || otpType==='email';
+              setAllowResend(signup && otpError.code==='otp_expired');
+              setErrorMessage(signup ? 'Email verification could not be completed. Please try again.' : 'This link could not be verified. Request a new link.');
             }
             return;
           }
@@ -422,7 +445,7 @@ export const AuthCallbackPage: React.FC = () => {
             )}
 
             {/* Resend form */}
-            <form onSubmit={handleResend} className="space-y-3 pt-1 text-left">
+            {allowResend && <form onSubmit={handleResend} className="space-y-3 pt-1 text-left">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Resend verification to email
@@ -456,7 +479,7 @@ export const AuthCallbackPage: React.FC = () => {
                   ? `Resend available in ${countdown}s`
                   : 'Resend Verification Email'}
               </Button>
-            </form>
+            </form>}
 
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <Link

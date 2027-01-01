@@ -1,4 +1,5 @@
-import { returnTo } from '../services/auth/returnTo';
+import { studentMismatch } from '../services/auth/adminAuthService';
+import { returnTo, resumeStudent } from '../services/auth/returnTo';
 import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Mail, Lock, Eye, EyeOff, LogIn, GraduationCap, RefreshCw } from 'lucide-react';
@@ -43,7 +44,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [showSecretCode, setShowSecretCode] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() =>
+    isAdminLogin && location.state?.adminError==='student_account' ? studentMismatch : null);
   const [inactivityNotice, setInactivityNotice] = useState<string | null>(() => {
     const params = new URLSearchParams(location.search);
     const routeState = location.state as { reason?: string; inactivityMessage?: string } | null;
@@ -110,7 +112,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
       if (profile && !isProfileComplete(profile)) {
         navigate('/complete-profile', { replace: true });
       } else {
-        navigate(returnTo('student'), { replace: true });
+        resumeStudent(navigate);
       }
     }
   }, [restoring, user, profile, navigate, location, isAdminLogin, signOut]);
@@ -178,7 +180,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
           }
           if (loggedInUser.app_metadata?.account_role !== 'admin') {
             await signOut();
-            setError('This account is not registered as an administrator. Please use Student Login.');
+            setError('This account is registered as a student. Please use Student Login.');
             return;
           }
           const meta = loggedInUser.user_metadata || {};
@@ -332,7 +334,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {isAdminLogin
-              ? 'Sign in with an authorized college administrator account. Admin access is provisioned separately.'
+              ? 'Sign in with your verified administrator account and secret key.'
               : 'Sign in to access your StudyMate AI coursework and exam notes.'}
           </p>
         </div>
@@ -348,7 +350,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
         {error && (
           <div className="mb-4">
             <Alert variant="error" onDismiss={() => setError(null)}>
-              <div>{error}</div>
+              <div role="alert">{error}</div>
+              {isAdminLogin && error===studentMismatch && <Link className="underline font-semibold" to="/login">Go to Student Login</Link>}
               {isUnverified && (
                 <div className="mt-2 pt-2 border-t border-rose-200/60 dark:border-rose-800/60 flex items-center justify-between">
                   <button
@@ -462,7 +465,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ portal = 'student' }) => {
                 </div>
                 <input
                   type={showSecretCode ? 'text' : 'password'}
-                  placeholder="Enter secret code (e.g. ABCD-EFGH-JKMN)"
+                  placeholder="Enter your administrator secret key"
                   value={secretCode}
                   onChange={(e) => setSecretCode(e.target.value)}
                   required={isAdminLogin}

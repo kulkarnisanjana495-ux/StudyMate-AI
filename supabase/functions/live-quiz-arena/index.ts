@@ -1,3 +1,4 @@
+import {bindAttemptSession,attemptSessionError} from '../_shared/attemptSession.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { liveQuizArenaResponse } from '../_shared/liveQuizArenaCors.ts';
 import { isBoundAdminSessionClaims, isValidAdminProofCheckResult } from '../_shared/adminAuthSecurity.ts';
@@ -3745,7 +3746,7 @@ async function loadAttemptPayload(
   };
 }
 
-async function beginAttempt(admin: AdminClient, userId: string, rawQuizId: unknown, requestId?: string) {
+async function beginAttempt(admin: AdminClient, userId: string, rawQuizId: unknown, guard: (id:unknown)=>Promise<void>, requestId?: string) {
   if (typeof rawQuizId !== 'string' || !uuidPattern.test(rawQuizId)) {
     throw new RequestError(400, 'A valid quiz ID is required.');
   }
@@ -3823,6 +3824,7 @@ async function beginAttempt(admin: AdminClient, userId: string, rawQuizId: unkno
         .maybeSingle();
 
       if (existingAttempt?.id) {
+        await guard(existingAttempt.id);
         return loadAttemptPayload(admin, userId, existingAttempt.id);
       }
     }
@@ -3833,10 +3835,11 @@ async function beginAttempt(admin: AdminClient, userId: string, rawQuizId: unkno
   if (!row || typeof row.attempt_id !== 'string') {
     throw new RequestError(500, 'The server did not confirm the quiz attempt.');
   }
+  await guard(row.attempt_id);
   return loadAttemptPayload(admin, userId, row.attempt_id);
 }
 
-async function getAttempt(admin: AdminClient, userId: string, rawQuizId: unknown) {
+async function getAttempt(admin: AdminClient, userId: string, rawQuizId: unknown, guard: (id:unknown)=>Promise<void>) {
   if (typeof rawQuizId !== 'string' || !uuidPattern.test(rawQuizId)) {
     throw new RequestError(400, 'A valid quiz ID is required.');
   }
@@ -3857,6 +3860,7 @@ async function getAttempt(admin: AdminClient, userId: string, rawQuizId: unknown
     .maybeSingle();
   if (error) databaseError('load_latest_attempt', error, 'The quiz attempt could not be loaded.');
   if (!attempt) throw new RequestError(404, 'No attempt has been started for this quiz.');
+  await guard(attempt.id);
   return loadAttemptPayload(admin, userId, attempt.id);
 }
 
@@ -6519,6 +6523,12 @@ Deno.serve(async (request) => {
     if (isStudentAction && accountRole !== 'student') {
       throw new RequestError(403, 'A registered student account is required for this operation.');
     }
+    const guard = async (id:unknown) => {
+      if (!await bindAttemptSession(admin,token,auth.user.id,'arena',id)) throw new RequestError(409,attemptSessionError);
+    };
+    if ([LIVE_QUIZ_ARENA_ACTIONS.recordFullscreenEvent,LIVE_QUIZ_ARENA_ACTIONS.saveAttemptResponse,
+      LIVE_QUIZ_ARENA_ACTIONS.submitQuestionAnswer,LIVE_QUIZ_ARENA_ACTIONS.submitAttempt,
+      LIVE_QUIZ_ARENA_ACTIONS.studentReopenAttempt].some(value=>value===action)) await guard(body.attempt_id);
     if (action === LIVE_QUIZ_ARENA_ACTIONS.recordFullscreenEvent) {
       return response(request, await persistFullscreenAuditEvent(
         admin,
@@ -6592,10 +6602,10 @@ Deno.serve(async (request) => {
       return response(request, await getWaitingRoom(admin, auth.user.id, quizId));
     }
     if (action === LIVE_QUIZ_ARENA_ACTIONS.beginAttempt) {
-      return response(request, await beginAttempt(admin, auth.user.id, body.quiz_id, requestId));
+      return response(request, await beginAttempt(admin, auth.user.id, body.quiz_id, guard, requestId));
     }
     if (action === LIVE_QUIZ_ARENA_ACTIONS.getAttempt) {
-      return response(request, await getAttempt(admin, auth.user.id, body.quiz_id));
+      return response(request, await getAttempt(admin, auth.user.id, body.quiz_id, guard));
     }
     if (action === LIVE_QUIZ_ARENA_ACTIONS.saveAttemptResponse) {
       return response(request, await saveAttemptResponse(
@@ -6637,7 +6647,9 @@ Deno.serve(async (request) => {
       return response(request, await studentCheckReopen(admin, auth.user.id, body.attempt_id));
     }
     if (action === LIVE_QUIZ_ARENA_ACTIONS.studentReopenAttempt) {
-      return response(request, await studentReopenAttempt(admin, auth.user.id, body.attempt_id));
+      const reopened=await studentReopenAttempt(admin, auth.user.id, body.attempt_id);
+      if (reopened.success) await guard(body.attempt_id);
+      return response(request,reopened);
     }
     if (action === LIVE_QUIZ_ARENA_ACTIONS.studentRequestReopen) {
       return response(request, await studentRequestReopen(admin, auth.user.id, body));
