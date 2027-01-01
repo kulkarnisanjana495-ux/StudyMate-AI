@@ -100,6 +100,7 @@ function ShareDialog({item,tip,title,close}:ShareProps & {close:()=>void}){
         setNotice(action.startsWith('revoke')?'Link revoked':'Access updated');
       }
       await load();
+      window.dispatchEvent(new Event('pdf-links-changed'));
     }catch(e){setNotice(e instanceof Error?e.message:'Unable to update links.')}
     finally{setBusy(false)}
   }
@@ -120,7 +121,7 @@ function ShareDialog({item,tip,title,close}:ShareProps & {close:()=>void}){
       <div className="grid gap-2 rounded-xl bg-indigo-500/10 p-3">
         <label><input type="radio" name="permission" checked={!editable} onChange={()=>setEditable(false)}/> Read-only</label>
         <label><input type="radio" name="permission" checked={editable} onChange={()=>setEditable(true)}/> Editable</label>
-        <p>{editable?'Anyone signed in with this link can view the collaborative copy. They can ask follow-ups. Editing existing answers or searching the PDF requires a matching prepared copy.':'Anyone with the link can read and copy this snapshot.'} Your original PDF and later private questions stay private. Check for personal details first.</p>
+        <p>{editable?'Anyone signed in with this link can view the shared discussion. They can ask follow-ups. Editing existing answers or searching the PDF requires a matching prepared copy.':'Anyone with the link can read and copy this snapshot.'} Your original PDF and later private questions stay private. Check for personal details first.</p>
       </div>
       <label>Expires <select className="rounded border bg-white p-1 dark:bg-slate-800" value={days} onChange={e=>setDays(e.target.value)}>
         <option value="">Never</option><option value="1">After one day</option><option value="7">After a week</option><option value="30">After 30 days</option>
@@ -149,7 +150,54 @@ type Message={conversationOnly?:boolean;question:string;answer:string;marks:numb
   pages:Array<{page:number;figure?:boolean;box?:string;printed?:string;label?:string;asset?:string;caption?:string}>};
 type Shared={mode:'read'|'edit';version:number;messages:Message[];document:string|null};
 type Draft={index:number|null;question:string;marks:number;version:number};
-export function SharedStudy({token}:{token:string}){
+// Discover only links visible through the owner's RLS policy. Keep each
+// token isolated, including when several subsets of a chat were shared.
+export function OwnerDiscussion({conversation}:{conversation:string}){
+  const [links,setLinks]=useState<LinkRow[]>([]);
+  const [chosen,choose]=useState('');
+  const [failed,setFailed]=useState(false);
+  useEffect(()=>{
+    let generation=0;
+    const discover=async()=>{
+      const seq=++generation;
+      const {data,error}=await supabase.from('pdf_answer_shares')
+        .select('id,whole_chat,created_at,access_mode,owner_token,expires_at')
+        .eq('conversation_id',conversation).is('revoked_at',null)
+        .order('created_at',{ascending:false});
+      if(seq!==generation)return;
+      setFailed(!!error);
+      const active:LinkRow[]=(data||[]).filter(l=>l.owner_token && (!l.expires_at || Date.parse(l.expires_at)>Date.now()));
+      setLinks(active);
+      choose(current=>active.some(l=>l.id===current)?current:
+        (active.find(l=>l.access_mode==='edit')||active[0])?.id||'');
+    };
+    const reload=()=>{if(!document.hidden)void discover()};
+    reload();
+    const timer=setInterval(reload,30000);
+    window.addEventListener('focus',reload);
+    window.addEventListener('pdf-links-changed',reload);
+    return ()=>{
+      generation++;
+      clearInterval(timer);
+      window.removeEventListener('focus',reload);
+      window.removeEventListener('pdf-links-changed',reload);
+    };
+  },[conversation]);
+  const selected=links.find(l=>l.id===chosen) || links.find(l=>l.access_mode==='edit') || links[0];
+  if(failed)return <p role="alert">Could not refresh shared discussions. Retrying automatically.</p>;
+  if(!selected?.owner_token)return null;
+  return <section className="min-w-0 rounded-xl border border-indigo-400 p-3">
+    <h2 className="font-bold">Shared discussion</h2>
+    <p className="mb-2 text-sm">Only messages posted here are shared with people using this link.</p>
+    {links.length>1 && <select aria-label="Shared discussion" className="max-w-full rounded border bg-transparent p-2" value={selected.id} onChange={e=>choose(e.target.value)}>
+      {links.map((l,i)=><option key={l.id} value={l.id}>#{links.length-i} &middot; {l.whole_chat?'Conversation':'Answer'} &middot; {l.access_mode} &middot; {new Date(l.created_at).toLocaleString()}</option>)}
+    </select>}
+    <SharedStudy key={selected.owner_token} token={selected.owner_token} embedded/>
+  </section>;
+}
+
+export function SharedStudy({token,embedded=false}:{token:string;embedded?:boolean}){
+  const Container=embedded?'section':'main';
   const [view,setView]=useState<Shared|null>();
   const scope = token + ':' + view?.version;
   const voice = usePdfVoice(scope);
@@ -160,6 +208,8 @@ export function SharedStudy({token}:{token:string}){
   const [saving,setSaving]=useState(false);
   const [notice,setNotice]=useState('');
   const savingRef=React.useRef(false);
+  // Retain the same ID on an uncertain response and when rebasing the draft.
+  const pending=React.useRef<{key:string;id:string}|null>(null);
   const refresh=React.useRef<()=>Promise<void>>(async()=>{});
   useEffect(()=>{
     let generation=0,version:number|null=null;
@@ -168,7 +218,7 @@ export function SharedStudy({token}:{token:string}){
       const seq=++generation;
       const {data,error}=await supabase.rpc('open_pdf_link',{p_token:token,p_version:full?null:version});
       if(seq!==generation || data?.unchanged)return;
-      if(data?.login && !error) signInForShare(token);
+      if(!embedded && data?.login && !error) signInForShare(token);
       if(error || !data || data.login){
         setView(null);setDoc(null);setLogin(Boolean(data?.login));setDraft(undefined);version=null;return;
       }
@@ -187,23 +237,31 @@ export function SharedStudy({token}:{token:string}){
       if(event==='INITIAL_SESSION'){viewer=next;return}
       if(event==='SIGNED_OUT'||(event==='SIGNED_IN' && viewer!==next)){
         viewer=next;
+        pending.current=null;
         setDoc(null);setView(undefined);setDraft(undefined);version=null;
         queueMicrotask(()=>void read(true));
       }
     });
+    // Link permissions are checked on every read. Don't publish private
+    // share rows (including owner tokens) to a Realtime channel.
     const timer=setInterval(()=>{if(!document.hidden && !savingRef.current)void read()},10000);
     window.addEventListener('focus',reload);window.addEventListener('pageshow',reload);
     return ()=>{generation++;subscription.unsubscribe();clearInterval(timer);window.removeEventListener('focus',reload);window.removeEventListener('pageshow',reload)};
-  },[token]);
+  },[token,embedded]);
   const canEdit=view?.mode==='edit' && !!view.document;
   async function save(input:Draft){
     if(savingRef.current || voice.recording || view?.mode!=='edit' || (input.index!==null&&!canEdit) || saving || input.version!==view.version)return;
     savingRef.current=true;
     setSaving(true);setNotice('');
     try{
-      await editSharedTurn({shareToken:token,shareVersion:input.version,editIndex:input.index,conversationOnly:input.index===null&&(!view.document||conversationOnly),question:input.question,marks:input.marks});
+      const key=JSON.stringify([token,input.index,input.question.trim(),input.marks,conversationOnly]);
+      if(pending.current?.key!==key)pending.current={key,id:crypto.randomUUID()};
+      await editSharedTurn({submissionId:pending.current.id,shareToken:token,shareVersion:input.version,
+        editIndex:input.index,conversationOnly:input.index===null&&(!view.document||conversationOnly),
+        question:input.question,marks:input.marks});
+      pending.current=null;
       setDraft(undefined);setNotice('Shared conversation updated.');
-    }catch(e){setNotice(e instanceof Error?e.message:'Could not update shared notes.')}
+    }catch(e){setDraft(input);setNotice(e instanceof Error?e.message:'Could not update shared notes.')}
     finally {
       try { await refresh.current(); }
       catch { setNotice('Refresh to check the latest shared version before retrying.'); }
@@ -226,15 +284,15 @@ export function SharedStudy({token}:{token:string}){
       <textarea readOnly={voice.recording} placeholder="Ask about this conversation or start a new question" className="w-full rounded-lg border bg-transparent p-3 text-base" required maxLength={2000} aria-label="Shared question" disabled={saving} value={input.question} onChange={e=>setDraft({...input,question:e.target.value})}/>
       <label>Marks <input type="number" className="w-20 rounded border bg-transparent p-2" required min={1} disabled={saving} value={input.marks||''} onChange={e=>setDraft({...input,marks:Number(e.target.value)})}/></label>
       <button disabled={voice.recording||saving||stale||!input.question.trim()}>{saving?'Generating...':index===null?'Ask follow-up':'Save & Regenerate'}</button>
-      {draft&&<button type="button" disabled={voice.recording||saving} onClick={()=>setDraft(undefined)}>Cancel</button>}
+      {draft&&<button type="button" disabled={voice.recording||saving} onClick={()=>{pending.current=null;setDraft(undefined)}}>Cancel</button>}
       {stale && <p role="alert">This copy changed. Review the latest messages before retrying. {index===null && <button type="button" disabled={saving || voice.recording} onClick={()=>setDraft({...input,version:view.version})}>Keep draft with latest version</button>}{index!==null && ' Cancel and reopen the edit.'}</p>}
     </form>
   }
-  return <div className="bg-white dark:bg-slate-950"><main className="mx-auto min-h-screen max-w-3xl space-y-6 break-words p-6 text-slate-900 dark:bg-slate-950 dark:text-white">
-    <header className="font-semibold">StudyMate AI &middot; Shared study notes {view && (view.mode==='read'?' / Read-only':' / Editable collaborative copy')}</header>
+  return <div className="bg-white dark:bg-slate-950"><Container className={`mx-auto max-w-3xl space-y-6 break-words text-slate-900 dark:bg-slate-950 dark:text-white ${embedded?'py-3':'min-h-screen p-6'}`}>
+    <header className="font-semibold">StudyMate AI &middot; Shared study notes {view && (view.mode==='read'?' / Read-only':' / Editable discussion')}</header>
     {login?<p><a className="underline" href="/login" target="_blank" rel="noopener noreferrer">Sign in to StudyMate</a> and return to this tab to open the editable link.</p>:
       view===undefined?'Loading...':!view?'This link is unavailable or has been revoked.':<>
-      {view.mode==='edit' && <p>Changes are visible to everyone using this link. The owner's private chat stays separate.
+      {view.mode==='edit' && <p>Changes and your public display name are visible to everyone using this link. The owner's private chat stays separate.
         {!view.document && ' Ask follow-ups below without uploading a PDF. A matching copy is needed only to search the PDF or edit existing turns.'}</p>}
       {view.messages.map((row,i)=>{
         const source_pages=row.pages.map(p=>({page:p.page,printedPage:p.printed,excerpt:'',diagram:p.figure?{box:p.box||null,figure:p.label||'',caption:p.caption,asset:p.asset}:undefined}));
@@ -259,5 +317,5 @@ export function SharedStudy({token}:{token:string}){
       {editor(null)}
       <p role="status">{saving?'Generating a shared answer...':notice}</p>
     </>}
-  </main></div>
+  </Container></div>
 }

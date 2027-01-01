@@ -5,7 +5,7 @@ import {referenceIntent,resolveTurn} from '../../../server/pdfLearning/intent.ts
 import { formatPdfAnswer, InvalidPdfAnswerError, isDiagramRelatedQuestion, parsePdfAnswer } from '../../../server/pdfLearning/answerFormat.ts';
 import { formatAnswerContext } from '../../../server/pdfLearning/answerContext.ts';
 
-const build='pdf-rag-v2.20261229.3';
+const build='pdf-rag-v2.20270102.1';
 const recent = new Map<string,number>();
 type Sheet = {page_numbers:number[];image_data:string};
 type Coordinate = {page_number:number;chunk_index:number};
@@ -64,12 +64,15 @@ export async function generate(request:Request,env:Record<string,string>) {
     };
     if(followup){
       if(!env.SUPABASE_SERVICE_ROLE_KEY)return fail(503);
+      const submission=input.submissionId;
+      if(submission!==undefined && (typeof submission!=='string' ||
+        !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(submission)))return fail(400);
       if(typeof input.shareToken!=='string'||!/^[a-f0-9]{64}$/.test(input.shareToken)||
         !Number.isSafeInteger(input.shareVersion)||typeof input.question!=='string'||
         !input.question.trim()||input.question.length>2000||!Number.isSafeInteger(input.marks)||
         input.marks<1||input.marks>2147483647||input.editIndex!=null)return fail(400);
       if((recent.get(user.id)||0)>Date.now())return fail(429);
-      const {data,error}=await rpc('begin_pdf_followup',{p_token:input.shareToken,p_version:input.shareVersion,p_question:input.question});
+      const {data,error}=await rpc('begin_pdf_followup',{...(submission?{p_submission:submission}:{}),p_token:input.shareToken,p_version:input.shareVersion,p_question:input.question});
       if(error)return error;
       if(!data?.id||!Array.isArray(data.messages))return fail(403);
       reservation={id:data.id,question:data.question};

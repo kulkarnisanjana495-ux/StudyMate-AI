@@ -92,6 +92,11 @@ export const LiveQuizArenaDashboardPage: React.FC = () => {
 
       {error && <Alert variant="error" title="Dashboard unavailable">{error}</Alert>}
 
+      <Link to="/live-quiz-arena/admin/question-papers" className="block rounded-2xl border border-indigo-200 bg-indigo-50 p-5 text-indigo-950 hover:border-indigo-500 dark:border-indigo-800 dark:bg-indigo-950 dark:text-indigo-100">
+        <h2 className="font-bold">Question Paper Hub</h2>
+        <p className="mt-1 text-sm">Find past papers, preview PDFs and share your own uploads.</p>
+      </Link>
+
       {/* Stats Counter Cards */}
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
         {statLabels.map((stat) => (

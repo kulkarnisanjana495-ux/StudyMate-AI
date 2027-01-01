@@ -158,13 +158,14 @@ test('a separate figure renderer accepts a textual answer but never an invented 
   assert.throws(()=>parse({answer:''}),/invalid_answer_fields/);
 });
 
-for(const outcome of ['ok','read-only','revoked-during-generation','conflict']){
+for(const outcome of ['ok','read-only','revoked-during-generation','conflict','duplicate']){
  test('shared conversation follow-up '+outcome,async()=>{
   const original=globalThis.fetch;
   const student=crypto.randomUUID(),job=crypto.randomUUID();
   const env={SUPABASE_URL:'https://fixture.invalid',SUPABASE_ANON_KEY:'anon-test',
     SUPABASE_SERVICE_ROLE_KEY:'commit-only-fixture',GEMINI_API_KEY:'test-gemini'};
   const token='d'.repeat(64);
+  const submissionId=outcome==='duplicate'?crypto.randomUUID():undefined;
   const calls:string[]=[];
   globalThis.fetch=async(input,init)=>{
     const url=new URL(String(input));
@@ -175,6 +176,8 @@ for(const outcome of ['ok','read-only','revoked-during-generation','conflict']){
     if(url.pathname.endsWith('/begin_pdf_followup')){
       assert.equal(headers.get('authorization'),'Bearer recipient');
       assert.equal(data.p_token,token);
+      assert.equal(data.p_submission,submissionId);
+      if(outcome==='duplicate')return Response.json({message:'Conflict'},{status:400});
       if(outcome==='read-only')return Response.json({message:'Denied'},{status:400});
       return Response.json({id:job,question:'Explain it again.',messages:[{question:'Describe a queue.',answer:'First in, first out.'}]});
     }
@@ -192,10 +195,10 @@ for(const outcome of ['ok','read-only','revoked-during-generation','conflict']){
   };
   try{
     const result=await generate(new Request('https://edge.invalid',{method:'POST',headers:{authorization:'Bearer recipient'},
-      body:JSON.stringify({action:'followup',shareToken:token,shareVersion:1,question:'Explain it again.',marks:5,reference:'forged context',historyId:crypto.randomUUID()})}),env);
-    assert.equal(result.status,outcome==='ok'?200:outcome==='conflict'?409:403);
+      body:JSON.stringify({action:'followup',submissionId,shareToken:token,shareVersion:1,question:'Explain it again.',marks:5,reference:'forged context',historyId:crypto.randomUUID()})}),env);
+    assert.equal(result.status,outcome==='ok'?200:outcome==='conflict'||outcome==='duplicate'?409:403);
     if(outcome==='ok')assert.deepEqual(await result.json(),{updated:true});
-    assert.equal(calls.length,outcome==='read-only'?2:4);
+    assert.equal(calls.length,outcome==='read-only'||outcome==='duplicate'?2:4);
     assert.doesNotMatch(calls.join(),/document_chunks|question_history/);
   }finally{globalThis.fetch=original;resetProviderHealth()}
  });

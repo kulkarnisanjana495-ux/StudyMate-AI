@@ -2875,9 +2875,11 @@ test('a shared edit uses only the reserved document and returns no private sourc
   const stub=globalThis.fetch;
   const job={id:crypto.randomUUID(),document:'22222222-2222-4222-8222-222222222222',subject:'33333333-3333-4333-8333-333333333333',messages:[{question:'Earlier',answer:'Earlier answer.'}]};
   let committed=false;
+  const submissionId=crypto.randomUUID();
   globalThis.fetch=async(input,init)=>{
     const path=new URL(String(input)).pathname;
     if(path.endsWith('/begin_pdf_edit')){
+      assert.equal(JSON.parse(String(init?.body)).p_submission,submissionId);
       assert.equal(JSON.parse(String(init?.body)).p_index,0);
       return Response.json(job);
     }
@@ -2890,7 +2892,7 @@ test('a shared edit uses only the reserved document and returns no private sourc
   };
   const res=await POST(new Request('https://example.test/api/pdf-learning/answer',{
     method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer fixture'},
-    body:JSON.stringify({shareToken:'a'.repeat(64),shareVersion:1,editIndex:0,marks:5,question:'What does the source explain?',documentId:'wrong',subjectId:'wrong'})
+    body:JSON.stringify({submissionId,shareToken:'a'.repeat(64),shareVersion:1,editIndex:0,marks:5,question:'What does the source explain?',documentId:'wrong',subjectId:'wrong'})
   }));
   assert.deepEqual(await res.json(),{updated:true});
   assert.equal(committed,true);
