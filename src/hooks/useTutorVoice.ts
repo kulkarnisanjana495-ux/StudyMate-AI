@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  createSpeechTranscript,
+  createSpeechTranscript, speechKey, extendsSpeech, joinSpeech,
   formatMarkdownForSpeech,
   getSpeechRecognitionConstructor,
   isSpeechRecognitionSupported,
@@ -17,6 +17,9 @@ interface UseVoiceRecognitionOptions {
   maxLength?: number;
 }
 
+// A tab can mount several composers, but the microphone has one owner.
+let releaseMicrophone: (()=>void)|null=null;
+
 export function useVoiceRecognition({
   value,
   onChange,
@@ -28,163 +31,114 @@ export function useVoiceRecognition({
   const [voiceError, setVoiceError] = useState('');
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
-  const baseTextRef = useRef('');
-  const cancelledRef = useRef(false);
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
+  const draft=useRef({before:'',speech:'',after:'',displayed:'',cancelBase:''});
+  const previous=useRef({speech:'',displayed:'',before:''});
+  const onChangeRef=useRef(onChange);
+  const isSupported=isSpeechRecognitionSupported();
 
-  const isSupported = isSpeechRecognitionSupported();
-
-  const cleanupRecognition = useCallback(() => {
-    const active = recognitionRef.current;
-    recognitionRef.current = null;
-    if (active) {
-      active.onstart = null;
-      active.onresult = null;
-      active.onerror = null;
-      active.onend = null;
+  const close=useCallback((abort=false)=>{
+    const active=recognitionRef.current;
+    if(!active)return;
+    recognitionRef.current=null;
+    releaseMicrophone=null;
+    active.onstart=active.onresult=active.onerror=active.onend=null;
+    if(abort){
+      try{if(active.abort)active.abort();else active.stop()}catch{/* already ended */}
     }
     setIsListening(false);
     setInterimTranscript('');
-  }, []);
-
-  const stopRecording = useCallback(() => {
-    const active = recognitionRef.current;
-    if (!active) {
-      setIsListening(false);
-      setInterimTranscript('');
-      return;
-    }
-    cancelledRef.current = false;
-    try {
-      active.stop();
-    } catch {
-      cleanupRecognition();
-    }
-  }, [cleanupRecognition]);
-
-  const cancelRecording = useCallback(() => {
-    const active = recognitionRef.current;
-    cancelledRef.current = true;
-    onChangeRef.current(baseTextRef.current);
-    if (active) {
-      try {
-        if (typeof active.abort === 'function') {
-          active.abort();
-        } else {
-          active.stop();
-        }
-      } catch {
-        // Ignore abort errors
-      }
-    }
-    cleanupRecognition();
+  },[]);
+  const stopRecording=useCallback(()=>{
+    const active=recognitionRef.current;
+    if(!active)return;
+    const {before,speech,displayed,after}=draft.current;
+    if(!after)previous.current={before,speech,displayed};
+    close();
+    try{active.stop()}catch{try{active.abort?.()}catch{/* already ended */}}
+  },[close]);
+  const cancelRecording=useCallback(()=>{
+    if(!recognitionRef.current)return;
+    close(true);
+    onChangeRef.current(draft.current.cancelBase+draft.current.after);
     setVoiceError('');
-  }, [cleanupRecognition]);
+  },[close]);
 
-  const startRecording = useCallback(() => {
-    if (disabled) return;
+  useLayoutEffect(()=>{
+    onChangeRef.current=onChange;
+    if(!recognitionRef.current)return;
+    if(disabled){close(true);return}
+    const d=draft.current;
+    if(value===d.displayed)return;
+    // Track keyboard edits outside the dictated span. If the user rewrites
+    // speech itself, hand control to the keyboard rather than undoing it.
+    const anchor=d.displayed.slice(d.before.length,d.displayed.length-d.after.length);
+    const at=anchor ? (value.startsWith(d.before+anchor)?d.before.length:value.lastIndexOf(anchor)) : -1;
+    if(!d.speech)d.cancelBase=d.before=value;
+    else if(at>=0){
+      if(d.before!==value.slice(0,at))d.cancelBase=value.slice(0,at);
+      d.before=value.slice(0,at);
+      d.after=value.slice(at+anchor.length);
+    }else{close(true);return}
+    d.displayed=value;
+  },[value,onChange,disabled,close]);
+
+  const startRecording=useCallback(()=>{
+    if(disabled||recognitionRef.current)return;
     setVoiceError('');
-
-    const RecognitionCtor = getSpeechRecognitionConstructor();
-    if (!RecognitionCtor) {
-      setVoiceError(
-        'Voice input is not supported in this browser. You can type your question or use Chrome, Edge, or Safari.'
-      );
-      return;
-    }
-
-    if (recognitionRef.current) {
-      stopRecording();
-      return;
-    }
-
-    baseTextRef.current = value;
-    cancelledRef.current = false;
-
-    try {
-      const recognition = new RecognitionCtor();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang =
-        (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
-
-      recognition.onstart = () => {
-        if (recognitionRef.current === recognition) {
-          setIsListening(true);
-        }
+    const Constructor=getSpeechRecognitionConstructor();
+    if(!Constructor){setVoiceError('Voice input is unavailable. Type your question instead.');return}
+    releaseMicrophone?.();
+    try{
+      const active=new Constructor();
+      recognitionRef.current=active;
+      releaseMicrophone=()=>close(true);
+      const d=draft.current={before:value,speech:'',after:'',displayed:value,cancelBase:value};
+      const read=createSpeechTranscript();
+      const current=()=>recognitionRef.current===active;
+      let started=false;
+      active.continuous=true;
+      active.interimResults=true;
+      active.lang=navigator.language||'en-US';
+      active.onstart=()=>{
+        if(!current())return;
+        if(started)read({results:[]});
+        started=true;
       };
-
-      const transcript = createSpeechTranscript();
-      let displayed = value;
-      recognition.onresult = (event) => {
-        if (cancelledRef.current || recognitionRef.current !== recognition) return;
-        const { finalTranscript, interimTranscript: currentInterim } =
-          transcript(event);
-        setInterimTranscript(currentInterim);
-        const spokenCombined = [finalTranscript, currentInterim]
-          .filter(Boolean)
-          .join(' ');
-        const next = mergePromptWithTranscript(baseTextRef.current, spokenCombined, maxLength);
-        if (next !== displayed) {
-          displayed = next;
-          onChangeRef.current(next);
-        }
+      active.onresult=event=>{
+        if(!current())return;
+        const {finalTranscript,interimTranscript:interim}=read(event);
+        setInterimTranscript(interim);
+        const spoken=joinSpeech(finalTranscript,interim);
+        const last=previous.current;
+        if(d.before===last.displayed && last.speech.includes(' ') &&
+          extendsSpeech(speechKey(spoken),speechKey(last.speech)))d.before=last.before;
+        d.speech=spoken;
+        const next=mergePromptWithTranscript(d.before,spoken,Math.max(0,maxLength-d.after.length))+d.after;
+        if(next!==d.displayed){d.displayed=next;onChangeRef.current(next)}
       };
-
-      recognition.onerror = (event) => {
-        if (cancelledRef.current || recognitionRef.current !== recognition) return;
-        const friendly = mapSpeechRecognitionError(event.error);
-        if (friendly) {
-          setVoiceError(friendly);
-        }
-        if (
-          event.error === 'not-allowed' ||
-          event.error === 'service-not-allowed' ||
-          event.error === 'audio-capture'
-        ) {
-          onChangeRef.current(baseTextRef.current);
-          cleanupRecognition();
-        }
+      active.onerror=event=>{
+        if(!current())return;
+        close();
+        setVoiceError(mapSpeechRecognitionError(event.error));
       };
-
-      recognition.onend = () => {
-        if (recognitionRef.current === recognition) {
-          cleanupRecognition();
-        }
+      active.onend=()=>{
+        if(!current())return;
+        if(!d.after)previous.current={before:d.before,speech:d.speech,displayed:d.displayed};
+        close();
       };
-
-      recognitionRef.current = recognition;
       setIsListening(true);
-      recognition.start();
-    } catch (startError) {
-      cleanupRecognition();
-      setVoiceError(
-        startError instanceof Error && startError.message
-          ? startError.message
-          : 'Voice recording could not start. Check microphone permissions and try again.'
-      );
+      active.start();
+    }catch{
+      close(true);
+      setVoiceError('Voice recording could not start. Check microphone permissions and try again.');
     }
-  }, [cleanupRecognition, disabled, maxLength, stopRecording, value]);
+  },[close,disabled,maxLength,value]);
 
-  useEffect(() => {
-    return () => {
-      const active = recognitionRef.current;
-      if (active) {
-        cancelledRef.current = true;
-        active.onstart = null;
-        active.onresult = null;
-        active.onerror = null;
-        active.onend = null;
-        try {
-          if (active.abort) active.abort(); else active.stop();
-        } catch {
-          // Ignore cleanup errors
-        }
-        recognitionRef.current = null;
-      }
-    };
-  }, []);
+  useLayoutEffect(()=>{
+    const leave=()=>close(true);
+    window.addEventListener('pagehide',leave);
+    return ()=>{window.removeEventListener('pagehide',leave);leave()};
+  },[close]);
 
   return {
     isSupported,

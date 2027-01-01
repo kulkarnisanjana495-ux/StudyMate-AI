@@ -193,6 +193,7 @@ export const LiveQuizArenaAdminLayout: React.FC = () => {
   }
 
   const navigation = [
+    { label: 'Question Paper Hub', to: '/live-quiz-arena/admin/question-papers', icon: FileText, end: true },
     { label: 'Dashboard', to: '/live-quiz-arena/admin', icon: LayoutDashboard, end: true },
     { label: 'Create Quiz', to: '/live-quiz-arena/admin/quizzes/new', icon: FilePlus2, end: true },
     { label: 'My Quizzes', to: '/live-quiz-arena/admin/quizzes', icon: ListChecks, end: true },

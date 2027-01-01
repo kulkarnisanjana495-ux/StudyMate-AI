@@ -21,9 +21,9 @@ import {
   uploadQuestionPaper,
   validateQuestionPaperFile,
 } from '../services/questionPapers/questionPaperService';
-import { fetchPublicProfiles } from '../services/profile/profileService';
+import { supabase } from '../lib/supabase';
 import type { QuestionPaper, QuestionPaperFilters } from '../types/questionPaper';
-import type { PublicProfile } from '../types/profile';
+type Uploader = { id:string; display_name:string|null; account_role:'admin'|'student'|null };
 
 const emptyFilters: QuestionPaperFilters = { department: '', semester: '', subject: '', examYear: '', examType: '', college: '' , search: '', university: '' };
 const paperFields: { key: keyof QuestionPaperFilters; label: string }[] = [
@@ -37,8 +37,10 @@ const paperFields: { key: keyof QuestionPaperFilters; label: string }[] = [
 const semesters = ['1st Semester', '2nd Semester', '3rd Semester', '4th Semester', '5th Semester', '6th Semester', '7th Semester', '8th Semester'];
 const examTypes = ['End Semester', 'Mid Semester', 'Supplementary', 'Internal', 'Other'];
 
-export const QuestionPaperHubPage: React.FC = () => {
+export const QuestionPaperHubPage: React.FC<{adminPortal?:boolean}> = ({adminPortal=false}) => {
   const { user, profile } = useAuth();
+  const [adminCollege,setAdminCollege] = useState('');
+  const uploadCollege = adminPortal ? adminCollege : profile?.college_name?.trim();
   const [activeHubView, setActiveHubView] = useState<'explore' | 'saved'>('explore');
   const request = React.useRef(0);
   const [limit, setLimit] = useState(24);
@@ -48,7 +50,7 @@ export const QuestionPaperHubPage: React.FC = () => {
   const [bookmarkingPaperId, setBookmarkingPaperId] = useState<string | null>(null);
   const [bookmarkError, setBookmarkError] = useState('');
   const [bookmarkSuccess, setBookmarkSuccess] = useState('');
-  const [uploaderProfiles, setUploaderProfiles] = useState<Record<string, PublicProfile>>({});
+  const [uploaderProfiles, setUploaderProfiles] = useState<Record<string, Uploader>>({});
   const [uploaderError, setUploaderError] = useState('');
   const [filters, setFilters] = useState<QuestionPaperFilters>(emptyFilters);
   const papers = useMemo(() => {
@@ -97,6 +99,12 @@ export const QuestionPaperHubPage: React.FC = () => {
     setLoading(true);
     setPageError('');
     try {
+      if (adminPortal) {
+        const {data,error} = await supabase.rpc('paper_access');
+        if (generation !== request.current) return;
+        if (error || !data) throw new Error('Sign in again with your administrator secret to access papers.');
+        setAdminCollege(data);
+      }
       const [catalog, bookmarks] = await Promise.all([
         listQuestionPapers(emptyFilters),
         Promise.allSettled([listBookmarkedPaperIds(user.id)]).then(([result]) => result),
@@ -115,7 +123,12 @@ export const QuestionPaperHubPage: React.FC = () => {
       }
       try {
         const uploaderIds = [...new Set(catalog.map((paper) => paper.uploader_id))];
-        const publicProfiles = await fetchPublicProfiles(uploaderIds);
+        const publicProfiles: Uploader[] = [];
+        for (let offset=0; offset<uploaderIds.length; offset+=500) {
+          const {data,error} = await supabase.rpc('paper_uploaders',{ids:uploaderIds.slice(offset,offset+500)});
+          if (error) throw new Error('Uploader details unavailable.');
+          publicProfiles.push(...(data || []));
+        }
         if (generation !== request.current) return;
         setUploaderProfiles(Object.fromEntries(publicProfiles.map((student) => [student.id, student])));
         setUploaderError('');
@@ -126,13 +139,27 @@ export const QuestionPaperHubPage: React.FC = () => {
       }
     } catch (err) {
       if (generation !== request.current) return;
+      if (adminPortal) {
+        setAdminCollege('');
+        setAvailablePapers([]);
+        setMyPapers([]);
+        setUploaderProfiles({});
+      }
       setPageError(err instanceof Error ? err.message : 'Question papers could not be loaded.');
     } finally {
       if (generation === request.current) setLoading(false);
     }
-  }, [user?.id]);
+  }, [user?.id, adminPortal]);
 
-  useEffect(() => { void refresh(); return () => { request.current++; }; }, [refresh]);
+  useEffect(() => {
+    void refresh();
+    const reload = () => void refresh();
+    if (adminPortal) window.addEventListener('focus',reload);
+    return () => {
+      request.current++;
+      window.removeEventListener('focus',reload);
+    };
+  }, [refresh,adminPortal]);
   useEffect(() => { setLimit(24); }, [filters, activeHubView]);
 
   const recommended = useMemo(() => {
@@ -244,15 +271,14 @@ export const QuestionPaperHubPage: React.FC = () => {
     setUploadError('');
     const resolvedDepartment = selectedDepartmentChoice === OTHER_DEPARTMENT_ID ? customDepartment.trim() : form.department.trim();
     if (!user) { setUploadError('Sign in before uploading a question paper.'); return; }
-    if (!profile) { setUploadError('Your student profile could not be loaded. Reload your profile and try again.'); return; }
-    if (!profile.college_name?.trim()) { setUploadError('Add your college to your student profile before uploading.'); return; }
+    if (!uploadCollege) { setUploadError(adminPortal ? 'Refresh your admin session.' : 'Add your college to your student profile before uploading.'); return; }
     if (!resolvedDepartment) { setUploadError('Select a department / branch or enter a custom department name.'); return; }
     if (!file) { setUploadError('Choose a PDF file to upload.'); return; }
     const fileError = validateQuestionPaperFile(file);
     if (fileError) { setUploadError(fileError); return; }
     setUploading(true);
     try {
-      await uploadQuestionPaper(user.id, { ...form, examYear: Number(form.examYear) || new Date().getFullYear(), collegeName: String(profile.college_name ?? '').trim(), department: resolvedDepartment, file });
+      await uploadQuestionPaper(user.id, { ...form, examYear: Number(form.examYear) || new Date().getFullYear(), collegeName: uploadCollege, department: resolvedDepartment, file });
       setUploadOpen(false);
       setFile(null);
       setDepartmentSearch('');
@@ -267,10 +293,18 @@ export const QuestionPaperHubPage: React.FC = () => {
     }
   };
 
-  const openPaper = async (paper: QuestionPaper) => {
+  const openPaper = async (paper: QuestionPaper, download = false) => {
     setActionError('');
     try {
-      const url = await createQuestionPaperUrl(paper.storage_path, false);
+      const url = await createQuestionPaperUrl(paper.storage_path, download);
+      if (download) {
+        const link = document.createElement('a');
+        link.href = url;
+        link.rel = 'noreferrer';
+        link.download = paper.title + '.pdf';
+        link.click();
+        return;
+      }
       window.open(url, '_blank', 'noopener,noreferrer');
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Paper could not be opened.');
@@ -297,14 +331,9 @@ export const QuestionPaperHubPage: React.FC = () => {
     const canDelete = Boolean(user && paper.uploader_id === user.id);
     const isSaved = bookmarkedPaperIds.has(paper.id);
     const uploader = uploaderProfiles[paper.uploader_id];
-    const uploaderObj = uploader as { full_name?: string; name?: string } | null;
-    const profileObj = profile as { full_name?: string; name?: string } | null;
-    const uploaderName =
-      (uploaderObj?.full_name ?? uploaderObj?.name)?.trim() ||
-      (canDelete ? (profileObj?.full_name ?? profileObj?.name ?? '').trim() : '') ||
-      (canDelete ? user?.email : '') ||
-      'Student';
-    const uploaderCollege = uploader?.college_name?.trim() || paper.college_name || 'College not listed';
+    const uploaderName = uploader?.display_name || 'Community member';
+    const label = uploader?.account_role === 'admin' ? 'Admin Uploaded' : uploader?.account_role === 'student' ? 'Student Uploaded' : '';
+    const uploaderCollege = paper.college_name || 'College not listed';
     return (
       <article key={paper.id} className="flex flex-col justify-between rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs">
         <div>
@@ -328,10 +357,12 @@ export const QuestionPaperHubPage: React.FC = () => {
           <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">{paper.department} · {paper.semester}</p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{paper.college_name || 'College not listed'} · {paper.university}</p>
           <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">Uploaded by <span className="font-semibold text-slate-700 dark:text-slate-200">{uploaderName}</span> · {uploaderCollege}</p>
+          {label && <span className="inline-block mt-2 rounded-full bg-indigo-500/10 px-2 py-1 text-xs font-medium">{label}</span>}
         </div>
-        <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11px] text-slate-400">{((paper as unknown as { file_size_bytes?: number }).file_size_bytes ?? 0) ? `${(((paper as unknown as { file_size_bytes?: number }).file_size_bytes ?? 0) / (1024 * 1024)).toFixed(2)} MB` : 'PDF'}</span>
           <Button type="button" size="sm" variant="outline" onClick={() => void openPaper(paper)}>View PDF</Button>
+          <Button type="button" size="sm" variant="outline" onClick={() => void openPaper(paper,true)}>Download</Button>
         </div>
       </article>
     );
@@ -409,7 +440,7 @@ export const QuestionPaperHubPage: React.FC = () => {
       </section>
     </>}
 
-    <Modal isOpen={uploadOpen} onClose={() => { if (!uploading) { resetUploadForm(); setUploadOpen(false); } }} title="Upload a question paper" description={profile?.college_name ? `College will be saved as ${profile.college_name}.` : 'A college on your student profile is required.'} maxWidth="xl">
+    <Modal isOpen={uploadOpen} onClose={() => { if (!uploading) { resetUploadForm(); setUploadOpen(false); } }} title="Upload a question paper" description={uploadCollege ? `College will be saved as ${uploadCollege}.` : 'A college is required.'} maxWidth="xl">
       <form className="space-y-4" onSubmit={(event) => void handleUpload(event)}>
         {uploadError && <Alert variant="error" title="Upload failed">{uploadError}</Alert>}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

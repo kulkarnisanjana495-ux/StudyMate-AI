@@ -63,39 +63,81 @@ export const AptitudePracticePage:React.FC=()=>{
   const beginLock=useRef(false);
   const autoSubmitStarted=useRef(false);
   const finishRef=useRef<(()=>Promise<void>)|null>(null);
-  const pendingWriteError=useRef<string|null>(null);
-  const pendingWrites=useRef(Promise.resolve());
+  const failedWrites=useRef(new Map<string,AptitudeResponse>());
+  const queued=useRef(new Map<string,AptitudeResponse>());
+  const revealing=useRef(new Set<string>());
+  // The RPC locks the attempt and updates only the specified answer.
+  // Serialize revisions to one question without blocking unrelated questions.
+  const pendingWrites=useRef(new Map<string,Promise<void>>());
 
-  const refreshAll=async()=>{
+  const historyRequest=useRef(0);
+  const invalidateHistory=React.useCallback(()=>{historyRequest.current++},[]);
+  const [panelLoading,setPanelLoading]=useState(false);
+  const [bookmarksReady,setBookmarksReady]=useState(false);
+  const refreshHistory=async()=>{
+    const seq=++historyRequest.current;
     setHistoryLoading(true);setError('');
-    const results=await Promise.allSettled([listAptitudeAttempts(100),listAptitudeMistakes(),listAptitudeBookmarks(),getDailyAptitudeChallenge()]);
-    if(results[0].status==='fulfilled')setAttempts(results[0].value);else setError(results[0].reason instanceof Error?results[0].reason.message:'Could not load attempt history.');
-    if(results[1].status==='fulfilled')setMistakes(results[1].value);
-    if(results[2].status==='fulfilled')setBookmarks(results[2].value);
-    if(results[3].status==='fulfilled')setDaily(results[3].value);
-    setHistoryLoading(false);
+    try{
+      const rows=await listAptitudeAttempts(100);
+      if(seq===historyRequest.current)setAttempts(rows);
+    }catch(e){
+      if(seq===historyRequest.current)setError(e instanceof Error?e.message:'Could not load attempt history.');
+    }finally{if(seq===historyRequest.current)setHistoryLoading(false)}
   };
-
-  useEffect(()=>{void refreshAll();},[]);
   useEffect(()=>{
+    let active=true;
+    queueMicrotask(()=>{if(active)void refreshHistory()});
+    return ()=>{active=false;invalidateHistory()};
+  },[invalidateHistory]);
+
+  // Load private panels on demand. Keep the bookmark list available during practice.
+  const panel=attempt?.status==='in_progress'||(!attempt&&section==='practice')?'bookmarks':attempt?null:section;
+  useEffect(()=>{
+    if(panel!=='mistakes'&&panel!=='daily'&&panel!=='bookmarks'){setPanelLoading(false);return}
+    let active=true;
+    const controller=new AbortController();
+    if(panel==='bookmarks')setBookmarksReady(false);
+    if(panel==='daily'){setDailyResult(null);setDailyChoice(null)}
+    setPanelLoading(true);
+    queueMicrotask(async()=>{
+      if(!active)return;
+      try{
+        if(panel==='mistakes'){
+          const rows=await listAptitudeMistakes(controller.signal);
+          if(active)setMistakes(rows);
+        }else if(panel==='bookmarks'){
+          const rows=await listAptitudeBookmarks(controller.signal);
+          if(active){setBookmarks(rows);setBookmarksReady(true)}
+        }else{
+          const row=await getDailyAptitudeChallenge(controller.signal);
+          if(active)setDaily(row);
+        }
+      }catch(e){if(active)setError(e instanceof Error?e.message:'Could not load this section.')}
+      finally{if(active)setPanelLoading(false)}
+    });
+    return ()=>{active=false;controller.abort()};
+  },[panel]);
+  useEffect(()=>{
+    let active=true;
     const resume=async()=>{
+      if(!active)return;
       const activeId=sessionStorage.getItem(activeAttemptKey);
       const pending=sessionStorage.getItem(pendingStartKey);
       try{
-        if(activeId){const restored=await getAptitudeAttempt(activeId);applyAttempt(restored);}
-        else if(pending){const request=JSON.parse(pending) as Parameters<typeof startAptitudeAttempt>[0];const restored=await restoreAptitudeStart(request);sessionStorage.removeItem(pendingStartKey);if(restored)applyAttempt(restored);}
+        if(activeId){const restored=await getAptitudeAttempt(activeId);if(active)applyAttempt(restored);}
+        else if(pending){const request=JSON.parse(pending) as Parameters<typeof startAptitudeAttempt>[0];const restored=await restoreAptitudeStart(request);if(!active)return;sessionStorage.removeItem(pendingStartKey);if(restored)applyAttempt(restored);}
       }catch(e){setError(e instanceof Error?e.message:'Could not restore your active attempt.');}
     };
-    void resume();
+    queueMicrotask(resume);
+    return ()=>{active=false};
   // applyAttempt is intentionally stable for the first mount only.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
 
   const applyAttempt=(restored:AptitudeAttempt)=>{
     setAttempt(restored);setCurrentIndex(0);setReveals({});setSaveError('');submitLock.current=false;
     questionStarted.current=Date.now();
     timeSpentByQuestion.current=Object.fromEntries(restored.responses.map((response)=>[response.questionId,response.timeSpentSeconds||0]));
-    autoSubmitStarted.current=false;pendingWriteError.current=null;
+    autoSubmitStarted.current=false;failedWrites.current.clear();queued.current.clear();pendingWrites.current.clear();
     if(restored.status==='in_progress'){
       sessionStorage.setItem(activeAttemptKey,restored.id);
       setSection('practice');
@@ -106,8 +148,7 @@ export const AptitudePracticePage:React.FC=()=>{
   };
 
   const current=attempt?.questions[currentIndex];
-  const responses=attempt?.responses||[];
-  const responseById=useMemo(()=>new Map(responses.map((item)=>[item.questionId,item])),[responses]);
+  const responseById=useMemo(()=>new Map((attempt?.responses||[]).map((item)=>[item.questionId,item])),[attempt?.responses]);
   const answer=responseById.get(current?.id||'')?.selectedOption??null;
   const isRunning=attempt?.status==='in_progress';
   const deadline=attempt?.expires_at?Date.parse(attempt.expires_at):null;
@@ -116,18 +157,43 @@ export const AptitudePracticePage:React.FC=()=>{
     if(!isRunning||!deadline)return;
     const tick=()=>{const left=secondsRemaining(deadline,Date.now());setSecondsLeft(left);if(left===0&&!autoSubmitStarted.current){autoSubmitStarted.current=true;void finishRef.current?.();}};
     tick();const timer=window.setInterval(tick,1000);return()=>window.clearInterval(timer);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   },[deadline,isRunning]);
 
+  const enqueue=(attemptId:string,updated:AptitudeResponse)=>{
+    const id=updated.questionId;
+    const last=queued.current.get(id);
+    if(last && last.selectedOption===updated.selectedOption && last.flagged===updated.flagged &&
+      last.timeSpentSeconds===updated.timeSpentSeconds)return pendingWrites.current.get(id);
+    queued.current.set(id,updated);
+    const write=(pendingWrites.current.get(id)??Promise.resolve()).then(async()=>{
+      if(queued.current.get(id)!==updated)return;
+      try{
+        await saveAptitudeResponse(attemptId,updated);
+        failedWrites.current.delete(id);
+        if(!failedWrites.current.size)setSaveError('');
+      }catch(e){
+        if(queued.current.get(id)!==updated)return;
+        queued.current.delete(id);
+        failedWrites.current.set(id,updated);
+        setSaveError(e instanceof Error?e.message:'Your answer could not be saved.');
+      }
+    });
+    pendingWrites.current.set(id,write);
+    return write;
+  };
+  const retryWrites=()=>{
+    if(attempt&&!submitLock.current)for(const response of failedWrites.current.values())void enqueue(attempt.id,response);
+  };
   const saveAnswer=async(question:AptitudeQuestion,selectedOption:number|null,flagged:boolean)=>{
     if(!attempt||attempt.status!=='in_progress')return;
     const elapsed=Math.max(0,Math.floor((Date.now()-questionStarted.current)/1000));
     const total=Math.min(3600,(timeSpentByQuestion.current[question.id]||0)+elapsed);
     timeSpentByQuestion.current[question.id]=total;questionStarted.current=Date.now();
     const updated: AptitudeResponse={questionId:question.id,selectedOption,flagged,timeSpentSeconds:total};
-    setAttempt((currentAttempt)=>currentAttempt?{...currentAttempt,responses:[...currentAttempt.responses.filter((r)=>r.questionId!==question.id),updated]}:currentAttempt);
-    pendingWrites.current=pendingWrites.current.catch(()=>{}).then(()=>saveAptitudeResponse(attempt.id,updated)).then(()=>{pendingWriteError.current=null;setSaveError('');},(e)=>{pendingWriteError.current=e instanceof Error?e.message:'Your answer could not be saved.';setSaveError(pendingWriteError.current);});
-    await pendingWrites.current;
+    const existing=responseById.get(question.id);
+    if(!existing || existing.selectedOption!==selectedOption || existing.flagged!==flagged || existing.timeSpentSeconds!==total)
+      setAttempt((currentAttempt)=>currentAttempt?{...currentAttempt,responses:[...currentAttempt.responses.filter((r)=>r.questionId!==question.id),updated]}:currentAttempt);
+    await enqueue(attempt.id,updated);
   };
 
   const begin=async(retryIds?:string[],retryTopics?:string[])=>{
@@ -142,7 +208,7 @@ export const AptitudePracticePage:React.FC=()=>{
       topicIds:topics,difficulty:selectedDifficulty,questionCount:count,
       durationSeconds:practiceMode==='timed'?Math.max(1,Number(durationMinutes)||1)*60:0,
       ...(retryIds?{questionIds:retryIds}:{})};
-    setLoading(true);setError('');pendingWriteError.current=null;timeSpentByQuestion.current={};
+    setLoading(true);setError('');failedWrites.current.clear();queued.current.clear();pendingWrites.current.clear();timeSpentByQuestion.current={};
     try{
       sessionStorage.setItem(pendingStartKey,JSON.stringify(request));
       setStartStatus('Checking your session...');
@@ -158,24 +224,30 @@ export const AptitudePracticePage:React.FC=()=>{
     submitLock.current=true;setLoading(true);setSaveError('');
     try{
       if(current&&(!deadline||Date.now()<deadline))await saveAnswer(current,answer,responseById.get(current.id)?.flagged||false);
-      await pendingWrites.current;
-      if(pendingWriteError.current)throw new Error(pendingWriteError.current);
-      const result=await submitAptitudeAttempt(attempt.id);applyAttempt(result);await refreshAll();
+      await Promise.all(pendingWrites.current.values());
+      if(failedWrites.current.size && (!deadline||Date.now()<deadline))throw new Error('Retry saving unsaved answers before submitting.');
+      const result=await submitAptitudeAttempt(attempt.id);applyAttempt(result);void refreshHistory();
     }catch(e){setSaveError(e instanceof Error?e.message:'The result could not be submitted. Retry submission.');submitLock.current=false;}
     finally{setLoading(false);}
   };
   finishRef.current=finish;
 
-  const goTo=async(index:number)=>{
-    if(!attempt)return;
-    if(current&&attempt.status==='in_progress')await saveAnswer(current,answer,responseById.get(current.id)?.flagged||false);
+  const goTo=(index:number)=>{
+    if(!attempt||submitLock.current)return;
+    if(current&&attempt.status==='in_progress')void saveAnswer(current,answer,responseById.get(current.id)?.flagged||false);
     setCurrentIndex(Math.max(0,Math.min(attempt.questions.length-1,index)));questionStarted.current=Date.now();
   };
-  const choose=async(index:number|null)=>{if(current)await saveAnswer(current,index,responseById.get(current.id)?.flagged||false);};
+  const choose=async(index:number|null)=>{if(current&&!submitLock.current&&!revealing.current.has(current.id))await saveAnswer(current,index,responseById.get(current.id)?.flagged||false);};
   const reveal=async()=>{
-    if(!attempt||!current)return;
-    try{const result=await revealAptitudeAnswer(attempt.id,current.id);setReveals((items)=>({...items,[current.id]:result}));}
+    if(!attempt||!current||submitLock.current)return;
+    if(revealing.current.has(current.id))return;
+    revealing.current.add(current.id);
+    try{
+      await pendingWrites.current.get(current.id);
+      if(failedWrites.current.has(current.id))return;
+      const result=await revealAptitudeAnswer(attempt.id,current.id);setReveals((items)=>({...items,[current.id]:result}));}
     catch(e){setError(e instanceof Error?e.message:'Could not reveal the solution.');}
+    finally{revealing.current.delete(current.id)}
   };
   const toggleBookmark=async(questionId:string)=>{
     const exists=bookmarks.some((item)=>item.id===questionId);
@@ -220,7 +292,7 @@ export const AptitudePracticePage:React.FC=()=>{
     </div>;
   };
 
-  const renderRecentAttempts=()=> <section className={cardClass}><div className="flex items-center justify-between"><div><h2 className="font-bold text-slate-900 dark:text-slate-100">Recent attempts</h2><p className="text-xs text-slate-700 dark:text-slate-300">Private to your account</p></div><button type="button" onClick={()=>void refreshAll()} className="text-xs font-semibold text-indigo-700 dark:text-indigo-200 underline">Refresh</button></div>{historyLoading?<p className="mt-3 text-sm text-slate-700 dark:text-slate-300">Loading attempts…</p>:attempts.length===0?<p className="mt-3 text-sm text-slate-700 dark:text-slate-300">No completed attempts yet.</p>:<div className="mt-3 divide-y divide-slate-100 dark:divide-slate-600">{attemptsList.map((item)=><button key={item.id} type="button" onClick={()=>showAttempt(item)} className="flex w-full items-center justify-between gap-3 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800"><span><strong className="block text-sm text-slate-800 dark:text-slate-200">Topic practice · {item.question_count} questions</strong><span className="text-xs text-slate-700 dark:text-slate-300">{item.topic_ids.slice(0,3).map(topicName).join(', ')} · {new Date(item.created_at).toLocaleString()}</span></span><strong className="shrink-0 text-sm text-indigo-700 dark:text-indigo-200">{item.correct_count}/{item.question_count} · {item.accuracy}%</strong></button>)}</div>}</section>;
+  const renderRecentAttempts=()=> <section className={cardClass}><div className="flex items-center justify-between"><div><h2 className="font-bold text-slate-900 dark:text-slate-100">Recent attempts</h2><p className="text-xs text-slate-700 dark:text-slate-300">Private to your account</p></div><button type="button" onClick={()=>void refreshHistory()} className="text-xs font-semibold text-indigo-700 dark:text-indigo-200 underline">Refresh</button></div>{historyLoading?<p className="mt-3 text-sm text-slate-700 dark:text-slate-300">Loading attempts…</p>:attempts.length===0?<p className="mt-3 text-sm text-slate-700 dark:text-slate-300">No completed attempts yet.</p>:<div className="mt-3 divide-y divide-slate-100 dark:divide-slate-600">{attemptsList.map((item)=><button key={item.id} type="button" onClick={()=>showAttempt(item)} className="flex w-full items-center justify-between gap-3 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800"><span><strong className="block text-sm text-slate-800 dark:text-slate-200">Topic practice · {item.question_count} questions</strong><span className="text-xs text-slate-700 dark:text-slate-300">{item.topic_ids.slice(0,3).map(topicName).join(', ')} · {new Date(item.created_at).toLocaleString()}</span></span><strong className="shrink-0 text-sm text-indigo-700 dark:text-indigo-200">{item.correct_count}/{item.question_count} · {item.accuracy}%</strong></button>)}</div>}</section>;
 
   const learn=()=> <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(230px,.75fr)_minmax(0,1.6fr)]">
     <div className="min-w-0 space-y-3"><h2 className="text-sm font-bold uppercase tracking-wide text-slate-700 dark:text-slate-300">Categories</h2>{APTITUDE_CATEGORIES.map((item)=><button key={item.id} type="button" onClick={()=>{setCategoryId(item.id);setTopicId(item.topics[0].id);}} className={'w-full rounded-xl border p-4 text-left '+(categoryId===item.id?'border-indigo-300 dark:border-indigo-400 bg-indigo-50 dark:bg-indigo-950':'border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-400')}><span className="flex justify-between gap-2"><strong className="min-w-0 break-words text-sm text-slate-900 dark:text-slate-100">{item.name}</strong><span className="shrink-0 text-xs text-slate-700 dark:text-slate-300">{item.topics.length} topics</span></span><span className="mt-1 block text-xs text-slate-700 dark:text-slate-300">{item.description}</span></button>)}<div className={cardClass+' min-w-0'}><h3 className="font-bold">Topics</h3><div className="mt-3 max-h-[420px] space-y-2 overflow-y-auto overflow-x-hidden pr-1">{currentCategory.topics.map((item)=>{const resources=APTITUDE_RESOURCE_BY_TOPIC.get(item.id)??[];return <div key={item.id} className={'grid min-w-0 gap-2 rounded-xl border border-slate-100 dark:border-slate-600 p-3 '+(topicId===item.id?'bg-indigo-50 dark:bg-indigo-950':'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800')}><button type="button" onClick={()=>setTopicId(item.id)} aria-current={topicId===item.id?'true':undefined} className={'block w-full min-w-0 break-words rounded-lg py-1 text-left text-sm '+(topicId===item.id?'font-semibold text-indigo-900 dark:text-indigo-100':'text-slate-700 dark:text-slate-200')}>{item.name}</button>{resources[0]&&<a href={resources[0].url} target="_blank" rel="noopener noreferrer" aria-label={'Learn '+item.name+' at '+resources[0].name} className="inline-flex w-fit max-w-full items-center rounded-md border border-indigo-200 dark:border-indigo-400 px-2.5 py-1.5 text-left text-xs font-semibold text-indigo-700 dark:text-indigo-200 [overflow-wrap:anywhere] hover:bg-indigo-50 dark:hover:bg-indigo-950">Learn at <span className="ml-1 text-slate-700 dark:text-slate-300">{resources[0].name}</span></a>}</div>})}</div></div></div>
@@ -270,11 +342,11 @@ export const AptitudePracticePage:React.FC=()=>{
     return <section className={cardClass+' space-y-4'}>
       <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-bold uppercase text-indigo-700 dark:text-indigo-200">{attempt.practice_mode||'practice'} mode · Question {currentIndex+1} of {attempt.question_count}</p><p className="text-xs text-slate-700 dark:text-slate-300">{topicName(current.topicId)} · {current.difficulty}</p></div>{deadline&&attempt.status==='in_progress'&&<span className={'flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-bold '+(secondsLeft<=60?'bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-200':'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200')}><Clock3 className="h-4 w-4"/>{formatTime(secondsLeft)}</span>}</div>
       <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-2 rounded-full bg-indigo-600 transition-all" style={{width:`${progress}%`}}/></div>
-      <div className="flex items-start justify-between gap-3"><h2 className="text-lg font-bold leading-7 text-slate-900 dark:text-slate-100">{current.question}</h2><button type="button" title="Bookmark question" onClick={()=>void toggleBookmark(current.id)} className={'rounded-lg border p-2 '+(bookmarks.some((item)=>item.id===current.id)?'border-amber-300 dark:border-amber-400 bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-200':'border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-300')}><Bookmark className="h-4 w-4"/></button></div>
-      <div className="grid gap-2">{current.options.map((option,index)=>{const correct=(revealed?.correctOption??finalAnswer)===index&&(revealed!==undefined||answerAvailable);const wrong=(revealed?.isCorrect===false&&answer===index)||(answerAvailable&&answer===index&&!correct);return <button key={index} disabled={completed||Boolean(revealed)} type="button" onClick={()=>void choose(index)} className={'rounded-xl border px-4 py-3 text-left text-sm '+(correct?'border-emerald-400 dark:border-emerald-400 bg-emerald-50 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-100':wrong?'border-rose-400 dark:border-rose-400 bg-rose-50 dark:bg-rose-950 text-rose-900 dark:text-rose-100':answer===index?'border-indigo-500 dark:border-indigo-400 bg-indigo-50 dark:bg-indigo-900':'border-slate-200 dark:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-800')}><strong className="mr-2">{String.fromCharCode(65+index)}.</strong>{option}</button>;})}</div>
+      <div className="flex items-start justify-between gap-3"><h2 className="text-lg font-bold leading-7 text-slate-900 dark:text-slate-100">{current.question}</h2><button type="button" title="Bookmark question" disabled={!bookmarksReady} onClick={()=>void toggleBookmark(current.id)} className={'rounded-lg border p-2 '+(bookmarks.some((item)=>item.id===current.id)?'border-amber-300 dark:border-amber-400 bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-200':'border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-300')}><Bookmark className="h-4 w-4"/></button></div>
+      <div className="grid gap-2">{current.options.map((option,index)=>{const correct=(revealed?.correctOption??finalAnswer)===index&&(revealed!==undefined||answerAvailable);const wrong=(revealed?.isCorrect===false&&answer===index)||(answerAvailable&&answer===index&&!correct);return <button key={index} disabled={loading||completed||Boolean(revealed)} type="button" onClick={()=>void choose(index)} className={'rounded-xl border px-4 py-3 text-left text-sm '+(correct?'border-emerald-400 dark:border-emerald-400 bg-emerald-50 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-100':wrong?'border-rose-400 dark:border-rose-400 bg-rose-50 dark:bg-rose-950 text-rose-900 dark:text-rose-100':answer===index?'border-indigo-500 dark:border-indigo-400 bg-indigo-50 dark:bg-indigo-900':'border-slate-200 dark:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-800')}><strong className="mr-2">{String.fromCharCode(65+index)}.</strong>{option}</button>;})}</div>
       {isLearning&&current.hint&&<details className="rounded-xl bg-amber-50 dark:bg-amber-950 p-3 text-sm"><summary className="flex cursor-pointer items-center gap-2 font-semibold text-amber-900 dark:text-amber-100"><Lightbulb className="h-4 w-4"/>Show hint</summary><p className="mt-2 text-amber-900 dark:text-amber-100">{current.hint}</p></details>}
       {(revealed||answerAvailable)&&<div className="rounded-xl bg-emerald-50 dark:bg-emerald-950 p-4 text-sm text-emerald-950 dark:text-emerald-100"><strong>{(revealed?.isCorrect??(answer===finalAnswer))?'Correct':'Review the solution'}</strong><p className="mt-1 leading-6">{revealed?.explanation||current.explanation}</p></div>}
-      {saveError&&<div role="alert" className="flex flex-wrap items-center justify-between gap-3 text-sm text-rose-700 dark:text-rose-200"><span>{saveError}</span><Button size="sm" variant="outline" disabled={loading} onClick={()=>current&&void saveAnswer(current,answer,responseById.get(current.id)?.flagged||false)}>Retry saving answer</Button></div>}
+      {saveError&&<div role="alert" className="flex flex-wrap items-center justify-between gap-3 text-sm text-rose-700 dark:text-rose-200"><span>{saveError}</span><Button size="sm" variant="outline" disabled={loading} onClick={retryWrites}>Retry saving answer</Button></div>}
       <div className="flex flex-wrap justify-between gap-3 border-t border-slate-100 dark:border-slate-600 pt-4"><Button variant="outline" disabled={currentIndex===0} onClick={()=>void goTo(currentIndex-1)} leftIcon={<ArrowLeft className="h-4 w-4"/>}>Previous</Button><div className="flex flex-wrap gap-2">{isLearning&&!revealed&&<Button variant="secondary" disabled={answer===null||loading} onClick={()=>void reveal()}>Check answer</Button>}{currentIndex<attempt.question_count-1?<Button onClick={()=>void goTo(currentIndex+1)} rightIcon={<ArrowRight className="h-4 w-4"/>}>Next</Button>:attempt.status==='in_progress'?<Button isLoading={loading} onClick={()=>void finish()}>Finish practice</Button>:<Button variant="outline" onClick={()=>{setAttempt(null);setSection('practice');}}>New practice</Button>}{secondsLeft===0&&attempt.expires_at&&<Button isLoading={loading} onClick={()=>void finish()}>Retry automatic submission</Button>}</div></div>
     </section>;
   };
@@ -308,7 +380,7 @@ export const AptitudePracticePage:React.FC=()=>{
     <header className="rounded-3xl bg-gradient-to-r from-indigo-700 to-violet-700 p-6 text-white sm:p-8"><div className="flex items-start gap-4"><GraduationCap className="mt-1 h-8 w-8 shrink-0"/><div><h1 className="text-2xl font-extrabold sm:text-3xl">Aptitude Practice</h1><p className="mt-2 max-w-3xl text-sm leading-6 text-indigo-100">Learn from trusted external resources, then practise with fresh topic-wise questions and track your progress.</p></div></div></header>
     {!attempt&&<nav className="flex gap-1 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 p-1" aria-label="Aptitude sections">{sections.map(([key,label])=><button key={key} type="button" onClick={()=>{setSection(key);setError('');}} className={'shrink-0 rounded-lg px-3 py-2.5 text-xs font-semibold '+(section===key?'bg-indigo-600 text-white':'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800')}>{label}</button>)}</nav>}
     {error&&<p role="alert" className="rounded-xl bg-rose-50 dark:bg-rose-950 p-3 text-sm text-rose-800 dark:text-rose-200">{error}</p>}
-    {body}
+    {panelLoading && !attempt && section!=='practice'?<p role="status">Loading section...</p>:body}
     {attempt?.status==='in_progress'&&<p className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300"><Check className="h-4 w-4 text-emerald-700 dark:text-emerald-300"/>Answers save as you work. You can safely refresh and resume this attempt.</p>}
   </div>;
 };

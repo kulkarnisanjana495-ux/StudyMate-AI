@@ -69,7 +69,7 @@ test('editable shared copy accepts follow-ups without a private PDF, persists on
       field.dispatchEvent(new Event('input',{bubbles:true}));
     });
     await click('Ask follow-up');
-    expect(mocks.write).toHaveBeenCalledWith({shareToken:token,shareVersion:1,editIndex:null,question:'Explain it',marks:5,conversationOnly:true});
+    expect(mocks.write).toHaveBeenCalledWith({submissionId:expect.stringMatching(/^[0-9a-f-]{36}$/),shareToken:token,shareVersion:1,editIndex:null,question:'Explain it',marks:5,conversationOnly:true});
     await close();view.mode='read';close=await open();
     expect(document.body.textContent).toContain('Original reply');
     expect(document.body.textContent).toContain('Second reply');

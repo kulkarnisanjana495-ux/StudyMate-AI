@@ -2,8 +2,16 @@ import { memo } from 'react';
 import katex from 'katex';
 import { quantitativeSheets } from '../data/aptitudeGuides/formulaSheets';
 
+// Only static syllabus TeX reaches this bounded cache. No account data.
+const rendered = new Map<string,string>();
 function MathText({ tex }: { tex: string }) {
-  return <span dangerouslySetInnerHTML={{ __html: katex.renderToString(tex, { trust: false, strict: 'error' }) }} />;
+  let html=rendered.get(tex);
+  if(html===undefined){
+    html=katex.renderToString(tex,{trust:false,strict:'error'});
+    if(rendered.size>=256)rendered.delete(rendered.keys().next().value!);
+    rendered.set(tex,html);
+  }
+  return <span dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 export const AptitudeFormulaSheet = memo(function AptitudeFormulaSheet({ topicId }: { topicId: string }) {

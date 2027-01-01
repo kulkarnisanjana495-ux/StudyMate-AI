@@ -601,7 +601,10 @@ export async function POST(request: Request): Promise<Response> {
       return new ApiError(403,'This link is unavailable or no longer editable.');
     }
     if(shared){
-      const {shareToken,shareVersion,editIndex}=body;
+      const {shareToken,shareVersion,editIndex,submissionId}=body;
+      if(submissionId!==undefined && (typeof submissionId!=='string' ||
+        !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(submissionId)))
+        throw new ApiError(400,'Invalid submission identifier.');
       if(typeof shareToken!=='string'|| !/^[a-f0-9]{64}$/.test(shareToken) ||
          !Number.isSafeInteger(shareVersion) || (editIndex!=null && !Number.isSafeInteger(editIndex)) ||
          body.parentId!=null || body.revisionOf!=null || body.conversationId!=null)
@@ -610,7 +613,7 @@ export async function POST(request: Request): Promise<Response> {
         if(editIndex!=null)throw new ApiError(400,'Conversation follow-ups must append a new question.');
         const {data,error}=await client.functions.invoke('pdf-rag-v2',{
           headers:{Authorization:request.headers.get('Authorization')!},
-          body:{action:'followup',shareToken,shareVersion,question,marks,requestId},
+          body:{action:'followup',submissionId,shareToken,shareVersion,question,marks,requestId},
           signal:AbortSignal.timeout(50000)
         });
         if(error||data?.updated!==true){
@@ -624,7 +627,7 @@ export async function POST(request: Request): Promise<Response> {
         return trace(json({updated:true}));
       }
       const {data:job,error}=await client.rpc('begin_pdf_edit',{
-        p_token:shareToken,p_version:shareVersion,p_index:editIndex??null,p_question:question,p_marks:marks
+        ...(submissionId?{p_submission:submissionId}:{}),p_token:shareToken,p_version:shareVersion,p_index:editIndex??null,p_question:question,p_marks:marks
       });
       if(error || !job) throw sharingError(error?.message || '');
       historyId=job.id;

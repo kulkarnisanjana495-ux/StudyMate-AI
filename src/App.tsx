@@ -444,6 +444,7 @@ export default function App() {
               }
             >
               <Route index element={<LiveQuizArenaDashboardPage />} />
+              <Route path="question-papers" element={<QuestionPaperHubPage adminPortal />} />
               <Route path="quizzes" element={<LiveQuizArenaQuizListPage />} />
               <Route path="quizzes/new" element={<LiveQuizArenaQuizEditorPage />} />
               <Route path="quizzes/:quizId/edit" element={<LiveQuizArenaQuizEditorPage />} />

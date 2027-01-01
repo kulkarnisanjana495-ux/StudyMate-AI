@@ -54,7 +54,7 @@ export async function listPdfQuestionHistory(subjectId: string): Promise<PdfQues
   return onlyAnsweredQuestionHistory(history);
 }
 
-export function editSharedTurn(input:{shareToken:string;shareVersion:number;editIndex:number|null;conversationOnly?:boolean;question:string;marks:number}){
+export function editSharedTurn(input:{submissionId:string;shareToken:string;shareVersion:number;editIndex:number|null;conversationOnly?:boolean;question:string;marks:number}){
   return postPdfRequest<{updated:true}>('/api/pdf-learning/answer',input);
 }
 

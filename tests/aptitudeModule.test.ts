@@ -1309,3 +1309,39 @@ test('a rate limit during repair prevents further calls on that key',async()=>{
   assert.equal(calls.filter(c=>c.host==='integrate.api.nvidia.com').length,3);
   assert.ok(calls.some(c=>c.host==='generativelanguage.googleapis.com'));
 });
+
+test('Aptitude Edge workflow timing separates authorization, bank, provider and persistence',async()=>{
+  const stats:Record<string,number[]>={};
+  const record=(key:string,ms:number)=>(stats[key]??=[]).push(ms);
+  const trials=process.env.APTITUDE_TIMING==='1'?20:1;
+  for(let i=0;i<trials;i++){
+    const calls=installAptitudeStartStubs({candidates:[]});
+    const stub=globalThis.fetch;
+    globalThis.fetch=async(input,init)=>{
+      const url=new URL(input instanceof Request?input.url:String(input));
+      const start=performance.now();
+      const local=url.host==='aptitude-test.supabase.co';
+      if(trials>1)await new Promise(resolve=>setTimeout(resolve,local?12:45));
+      const response=await stub(input,init);
+      record(local?url.pathname:'modelCall',performance.now()-start);
+      return response;
+    };
+    const started=performance.now();
+    const result=await handleStart(new Request('http://localhost/functions/v1/aptitude-generate',{
+      method:'POST',headers:{Authorization:'Bearer test-user-token','Content-Type':'application/json'},
+      body:JSON.stringify({requestId:crypto.randomUUID(),practiceMode:'practice',topicIds:['number-system'],difficulty:'medium',questionCount:5,durationSeconds:0}),
+    }),false);
+    record('handler',performance.now()-started);
+    assert.equal(result.status,200);
+    assert.equal(calls.filter(c=>c.path==='/auth/v1/user').length,1);
+    assert.equal(calls.filter(c=>c.path.endsWith('/start_aptitude_attempt_with_questions')).length,1);
+    for(const metric of (result.headers.get('Server-Timing')||'').split(', ')){
+      const [name,value]=metric.split(';dur=');
+      if(value)record(name,Number(value));
+    }
+  }
+  if(trials>1)for(const [name,ms] of Object.entries(stats)){
+    ms.sort((a,b)=>a-b);
+    console.log('TIMING',name,ms.length,...[.5,.95].map(q=>ms[Math.ceil(ms.length*q)-1].toFixed(1)));
+  }
+});

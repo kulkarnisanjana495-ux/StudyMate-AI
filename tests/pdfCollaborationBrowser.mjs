@@ -8,9 +8,13 @@ const profile={id:'aaaa1111-1111-4111-b111-111111111111',name:'Student Demo',yea
 const session=role=>({access_token:'test.jwt.demo',refresh_token:'demo',expires_in:3600,expires_at:Math.floor(Date.now()/1000)+3600,token_type:'bearer',user:{id:profile.id,app_metadata:{account_role:role},user_metadata:{},email:'demo@example.org',email_confirmed_at:new Date().toISOString()}});
 
 import {createSnapshotFixture} from './pdfSnapshotIntegration.mjs';
-import {POST} from '../api/pdf-learning/answer.ts';
-import {generate} from '../supabase/functions/pdf-rag-v2/handler.ts';
+const legacy=process.argv.includes('--legacy');
+const prefix=legacy?'node_modules/.cache/v14-legacy/':'';
+const {POST}=await import('../'+prefix+'api/pdf-learning/answer.ts');
+const {generate}=await import('../'+prefix+'supabase/functions/pdf-rag-v2/handler.ts');
 const {db,login,query,open,a,b:recipient,token}=await createSnapshotFixture();
+await db.exec("reset role;create table profiles(id uuid,name text);"+
+  fs.readFileSync('supabase/migrations/20270102100000_shared_pdf_appends.sql','utf8'));
 profile.id=recipient;
 const url=base+'/#/pdf-share/'+token;
 const env={SUPABASE_URL:'https://fixture.invalid',SUPABASE_ANON_KEY:'fixture',SUPABASE_SERVICE_ROLE_KEY:'commit-only-fixture',GEMINI_API_KEY:'test-gemini'};
@@ -35,7 +39,13 @@ globalThis.fetch=async(i,init)=>{
   if(p.endsWith('/begin_pdf_followup')){
     assert.equal(auth,'Bearer test.jwt.demo');
     await login(recipient);
-    return response(await query('select begin_pdf_followup($1,$2,$3) v',[body.p_token,body.p_version,body.p_question]));
+    const args=[body.p_token,body.p_version,body.p_question];
+    if(legacy){
+      assert.equal(body.p_submission,undefined);
+      return response(await query('select begin_pdf_followup($1,$2,$3) v',args));
+    }
+    assert.match(body.p_submission,/^[a-f0-9-]{36}$/);
+    return response(await query('select begin_pdf_followup($1,$2,$3,$4) v',[...args,body.p_submission]));
   }
   if(p.endsWith('/finish_pdf_followup')){
     assert.equal(auth,'Bearer commit-only-fixture');
@@ -61,8 +71,8 @@ try{
       return route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),json:await result.json()});
     }
     if(u.origin===base){
-      const file='dist'+p;
-      return route.fulfill({path:fs.existsSync(file)&&fs.statSync(file).isFile()?file:'dist/index.html'});
+      const file=prefix+'dist'+p;
+      return route.fulfill({path:fs.existsSync(file)&&fs.statSync(file).isFile()?file:prefix+'dist/index.html'});
     }
     if(p.endsWith('/open_pdf_link')){
       const data=req.postDataJSON();

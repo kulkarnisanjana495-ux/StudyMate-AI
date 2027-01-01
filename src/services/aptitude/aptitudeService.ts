@@ -22,11 +22,11 @@ export interface StartAptitudeRequest {
 }
 export interface AptitudeAnswerReveal { correctOption: number; explanation: string; isCorrect: boolean }
 
-async function postAptitudeRequest<T>(path: string, body: unknown, status?: (message:string)=>void): Promise<T> {
+async function postAptitudeRequest<T>(path: string, body: unknown, status?: (message:string)=>void, signal?: AbortSignal): Promise<T> {
   const { data, error } = await supabase.auth.getSession();
   if (error || !data.session?.access_token) throw new Error('Sign in again to continue.');
   status?.('Checking available questions and generating any missing ones...');
-  const response = await fetch(path, { signal: path.endsWith('/generate') ? AbortSignal.timeout(48_000) : undefined, method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + data.session.access_token }, body: JSON.stringify(body) });
+  const response = await fetch(path, { signal: path.endsWith('/generate') ? AbortSignal.timeout(48_000) : signal, method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + data.session.access_token }, body: JSON.stringify(body) });
   if(response.ok) status?.('Preparing your practice session...');
   const result = await response.json().catch(() => { throw new Error('The practice service returned an incomplete response. Please retry.'); }) as T & { error?: string };
   if (!response.ok) throw new Error(result.error || 'Aptitude Practice could not complete the request.');
@@ -71,17 +71,17 @@ export async function submitAptitudeAttempt(attemptId: string): Promise<Aptitude
 export async function saveAptitudeAttempt(input: Partial<AptitudeAttempt> & {id:string}): Promise<void> {
   await submitAptitudeAttempt(input.id);
 }
-export function listAptitudeMistakes(): Promise<Array<Record<string, unknown>>> {
-  return postAptitudeRequest('/api/aptitude/mistakes', {});
+export function listAptitudeMistakes(signal?:AbortSignal): Promise<Array<Record<string, unknown>>> {
+  return postAptitudeRequest('/api/aptitude/mistakes', {},undefined,signal);
 }
-export function listAptitudeBookmarks(): Promise<AptitudeQuestion[]> {
-  return postAptitudeRequest('/api/aptitude/bookmarks', { action: 'list' });
+export function listAptitudeBookmarks(signal?:AbortSignal): Promise<AptitudeQuestion[]> {
+  return postAptitudeRequest('/api/aptitude/bookmarks', { action: 'list' },undefined,signal);
 }
 export async function toggleAptitudeBookmark(questionId: string, saved: boolean): Promise<void> {
   await postAptitudeRequest('/api/aptitude/bookmarks', { action: saved ? 'remove' : 'add', questionId });
 }
-export function getDailyAptitudeChallenge(): Promise<Record<string, unknown>> {
-  return postAptitudeRequest('/api/aptitude/daily', { action: 'get' });
+export function getDailyAptitudeChallenge(signal?:AbortSignal): Promise<Record<string, unknown>> {
+  return postAptitudeRequest('/api/aptitude/daily', { action: 'get' },undefined,signal);
 }
 export function submitDailyAptitudeChallenge(selectedOption: number): Promise<Record<string, unknown>> {
   return postAptitudeRequest('/api/aptitude/daily', { action: 'submit', selectedOption });
