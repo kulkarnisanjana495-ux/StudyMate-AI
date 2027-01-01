@@ -26,7 +26,10 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
   const [followUp, setFollowUp] = useState('');
   const [followUpMarks, setFollowUpMarks] = useState('5');
   const [thread, setThread] = useState<PdfQuestionHistory[]>([]);
-  const voiceScope = [subjectId, selectedDocument?.id, activeHistory?.id].join(':');
+  const [shared,setShared]=useState(false);
+  const conversationId=activeHistory && chatId(activeHistory);
+  useEffect(()=>setShared(false),[subjectId,selectedDocument?.id,conversationId]);
+  const voiceScope = [shared,subjectId, selectedDocument?.id, activeHistory?.id].join(':');
   const voice = usePdfVoice(voiceScope);
   const [question, setQuestion] = useState('');
   const [marksSelection, setMarksSelection] = useState<MarksSelection>('5');
@@ -255,6 +258,8 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
   const isReady = selectedDocument?.processing_status === 'ready';
   return (
       <>
+    {activeHistory && <OwnerDiscussion key={chatId(activeHistory)} conversation={chatId(activeHistory)} open={shared} onOpen={setShared}/>}
+    <div hidden={shared && !!activeHistory} className="min-w-0 w-full">
     <section className="grid w-full min-w-0 grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
       <div className="min-w-0 w-full rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-4">
         <div className="min-w-0 w-full overflow-x-clip">
@@ -284,7 +289,6 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
         </form>}
         {questionError && <div role="alert" className="flex items-start gap-2 rounded-xl min-w-0 w-full border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-800 dark:text-rose-200 w-full min-w-0 max-w-none"><AlertCircle className="w-4 h-4 shrink-0" /><span className="flex-1">{questionError}</span><button onClick={() => void refreshHistory()} className="font-semibold underline">Retry history</button></div>}
         {activeHistory && <div className="space-y-4">
-          <OwnerDiscussion key={chatId(activeHistory)} conversation={chatId(activeHistory)}/>
           <h2 className="font-bold">Private conversation</h2>
           {thread.map(item => <details key={item.id} className="rounded-xl border border-slate-200 dark:border-slate-700 p-3"><summary className="cursor-pointer text-sm font-semibold">{item.question} · {item.marks} marks</summary>{editor(item)}<div className="mt-3 text-sm overflow-x-auto"><AnswerActions item={item} tip={activeHistory} title={thread[0]?.question}/><PdfListen voice={voice} id={item.id} answer={item.answer || ''}/><StudyAnswer answer={item.answer || ''}/><p className="text-xs">{item.source_pages.map(p=>'PDF page '+p.page).join(' / ')}</p><PdfOriginalDiagram item={item} document={selectedDocument}/></div></details>)}
           <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl min-w-0 w-full bg-slate-50 dark:bg-slate-950 p-3">
@@ -508,7 +512,7 @@ export const PdfQuestionPanel: React.FC<PdfQuestionPanelProps> = ({ subjectId, s
         )}
       </aside>
     </section>
-
+    </div>
       </>
 
 
