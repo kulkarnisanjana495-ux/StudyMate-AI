@@ -17,10 +17,14 @@ const bundle=await build({
     }
     import {PdfQuestionPanel} from './src/components/rag/PdfQuestionPanel';
     import {OwnerDiscussion,SharedStudy} from './src/components/rag/StudyAnswer';
+    function Owner(){
+      const [open,onOpen]=React.useState(false);
+      return <OwnerDiscussion conversation="chat" open={open} onOpen={onOpen}/>;
+    }
     createRoot(document.querySelector('#root')).render(
       location.pathname==='/voice'?<Tutor/>:
       location.pathname==='/history'?<PdfQuestionPanel subjectId="subject" selectedDocument={{id:'doc',processing_status:'ready'}}/>:
-      location.pathname==='/owner'?<OwnerDiscussion conversation="chat"/>:
+      location.pathname==='/owner'?<Owner/>:
       location.pathname==='/reader'?<SharedStudy token={location.hash.split('/').at(-1)||'shared'}/>:
       <QuestionPaperHubPage adminPortal={location.pathname==='/admin'}/>);
   `},
@@ -91,6 +95,7 @@ test('both composers replace cumulative recognition across phone, tablet and des
           window.mock.onresult({results,resultIndex:results.length-1});
         }
       });
+      await p.waitForFunction(()=>document.querySelector('textarea').value!=='Typed');
       assert.equal(await input.inputValue(),'Typed Could you please explain what is the meaning of');
       await (tutor?p.locator('button[aria-pressed]'):p.getByText('Stop recording',{exact:true})).click();
     }
@@ -108,7 +113,7 @@ test('owner and recipient see replies after automatic refresh without new reques
     });
     await p.addScriptTag({content:code});
   }
-  await owner.getByText('Shared discussion',{exact:true}).waitFor();
+  await owner.getByText('View Shared Conversation').click();
   for(const [from,to,question] of [[reader,owner,'Student message'],[owner,reader,'Owner message']]){
     await from.getByLabel('Shared question').fill(question);
     await from.getByText('Ask follow-up',{exact:true}).click();
@@ -139,10 +144,27 @@ test('recipient contribution loads from the original private history and survive
   await ask(reader,'From reader');
   await owner.addScriptTag({content:code});
   await owner.getByRole('button',{name:/Private follow-up/}).first().click();
+  const open=owner.getByText('View Shared Conversation');
+  const back=owner.getByText('Back to Private Conversation');
+  const privateInput=owner.getByRole('textbox',{name:/Ask a follow-up question/});
+  await open.waitFor();
+  assert.equal(await owner.getByText('Reply to From reader').count(),0);
+  await privateInput.fill('Private draft');
+  await open.click();
   await owner.getByText('Reply to From reader',{exact:true}).waitFor();
+  assert.doesNotMatch(await owner.locator('body').innerText(),/Private content|Private follow-up/);
+  await owner.getByLabel('Shared question').fill('Shared draft');
+  await back.click();
+  assert.equal(await privateInput.inputValue(),'Private draft');
+  assert.equal(await owner.getByLabel('Shared question').count(),0);
+  await open.click();
+  assert.equal(await owner.getByLabel('Shared question').inputValue(),'Shared draft');
   await owner.setViewportSize({width:768,height:850});
   await owner.reload();
   await owner.addScriptTag({content:code});
+  await open.waitFor();
+  assert.equal(await owner.getByLabel('Shared question').count(),0);
+  await open.click();
   await owner.getByRole('heading',{name:'From reader'}).waitFor();
   await owner.getByText('Reply to From reader',{exact:true}).waitFor();
   assert.ok(owner.url().endsWith('/history'));
@@ -152,6 +174,33 @@ test('recipient contribution loads from the original private history and survive
   assert.doesNotMatch(await reader.locator('body').innerText(),/Private (content|follow-up)/);
   assert.equal(messages.length,3);
   await reader.close();await owner.close();
+});
+
+test('closed discussions do not fetch messages and inaccessible links have no entry point',async()=>{
+  const p=await page('history',375);
+  let reads=0;
+  let links=[{id:'old',owner_token:'expired',expires_at:'2000-01-01'}];
+  await p.exposeFunction('links',()=>links);
+  await p.exposeFunction('readChat',()=>({mode:'read',version:++reads,messages:[]}));
+  await p.addScriptTag({content:code});
+  await p.getByRole('button',{name:/Private follow-up/}).first().click();
+  await p.getByText('Private content',{exact:true}).waitFor();
+  const open=p.getByText('View Shared Conversation');
+  assert.equal(await open.count(),0);
+  const refresh=()=>p.evaluate(()=>window.dispatchEvent(new Event('pdf-links-changed')));
+  links=[{id:'new',owner_token:'active',access_mode:'read'}];
+  await refresh();
+  await open.waitFor();
+  assert.equal(reads,0);
+  await open.click();
+  await p.getByText('No shared messages yet.').waitFor();
+  assert.equal(await p.getByLabel('Shared question').count(),0);
+  await p.getByText('Back to Private Conversation').click();
+  links=[];
+  await refresh();
+  await open.waitFor({state:'hidden'});
+  assert.equal(reads,1);
+  await p.close();
 });
 
 test('a failed link refresh hides content and permits an authorized retry without losing the draft',async()=>{

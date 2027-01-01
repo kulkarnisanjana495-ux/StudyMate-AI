@@ -106,14 +106,20 @@ export async function exerciseSharing(t,page,code){
   await owner.evaluate(()=>sessionStorage.clear());
   await owner.reload();await render(owner);
   await owner.getByRole('button',{name:/Opening question/}).first().click();
+  const openShared=()=>owner.getByText('View Shared Conversation').click();
+  await openShared();
   await owner.getByText('Generated Student contribution',{exact:true}).waitFor();
   await owner.reload();await render(owner);
+  await openShared();
   await owner.getByText('Generated Student contribution',{exact:true}).waitFor();
   assert.ok(owner.url().endsWith('/history'));
   await owner.getByText(/Contributor.*Bob/).first().waitFor();
+  await owner.getByText('Back to Private Conversation').click();
   await owner.getByLabel('Ask a follow-up question',{exact:true}).fill('Only Alice should see this');
   await owner.getByText('Send private follow-up',{exact:true}).click();
   await owner.getByText('Only Alice should see this',{exact:true}).first().waitFor();
+  await openShared();
+  assert.doesNotMatch(await owner.locator('body').innerText(),/Only Alice/);
   await ask(owner,'Owner contribution');
   await sync(reader);
   await reader.getByText('Generated Owner contribution',{exact:true}).waitFor();
@@ -127,6 +133,7 @@ export async function exerciseSharing(t,page,code){
     await signIn(p);
     await p.goto(p===owner?'http://localhost:35176/history':url.replace('/#/pdf-share/','/reader#/pdf-share/'));
     await render(p);
+    if(p===owner)await openShared();
     await p.getByText('Generated First parallel',{exact:true}).waitFor();
     for(const q of ['First parallel','Second parallel'])assert.equal(await p.getByText('Generated '+q,{exact:true}).count(),1);
   }
